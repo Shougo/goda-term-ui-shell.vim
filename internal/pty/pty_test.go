@@ -4,11 +4,44 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+// terminalUsers says, for an error of a start that names its terminal
+// ("terminal /dev/ttys000"), which processes have it as their terminal and
+// which have it open (ps, lsof): a failure seen only now and then on macOS
+// (EBADF, EPERM) is thought to come from another session that still has a
+// terminal of the same name.
+func terminalUsers(err error) string {
+	m := regexp.MustCompile(`terminal (/dev/[^)\s;]+)`).FindStringSubmatch(err.Error())
+	if m == nil || runtime.GOOS == "windows" {
+		return ""
+	}
+	name := m[1]
+	// The column of ps: "s000" for /dev/ttys000 (macOS), "pts/0" (Linux).
+	base := filepath.Base(name)
+	cols := []string{base, strings.TrimPrefix(base, "tty"), strings.TrimPrefix(name, "/dev/")}
+	var b strings.Builder
+	b.WriteString("\nps of " + name + ":\n")
+	out, _ := exec.Command("ps", "-A", "-o", "pid,ppid,pgid,sess,stat,tty,command").CombinedOutput()
+	for i, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if i == 0 || len(f) > 5 && slices.Contains(cols, f[5]) {
+			b.WriteString(line + "\n")
+		}
+	}
+	if lsof, err := exec.LookPath("lsof"); err == nil {
+		out, _ := exec.Command(lsof, name).CombinedOutput()
+		b.WriteString("lsof " + name + ":\n" + string(out))
+	}
+	return b.String()
+}
 
 func sh(t *testing.T) string {
 	t.Helper()

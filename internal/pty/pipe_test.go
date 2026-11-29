@@ -28,7 +28,7 @@ func TestPipeline(t *testing.T) {
 		t.Helper()
 		p, err := StartPipeline(stages, Options{})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal(err, terminalUsers(err))
 		}
 		defer p.Close()
 		out := readAll(t, p)
@@ -99,7 +99,7 @@ func TestPipelineSignals(t *testing.T) {
 	for _, stop := range []string{"interrupt", "close"} {
 		p, err := StartPipeline([]Stage{stage("exec sleep 30"), stage("exec sleep 30"), stage("exec sleep 30")}, Options{})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal(err, terminalUsers(err))
 		}
 		time.Sleep(200 * time.Millisecond)
 		if stop == "interrupt" {
