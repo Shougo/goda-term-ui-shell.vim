@@ -38,6 +38,16 @@ func TestRenderer(t *testing.T) {
 	if got := lines(r); !reflect.DeepEqual(got, []string{"20%", "y", "cd", "over"}) {
 		t.Errorf("overwrite %q", got)
 	}
+	// \r or CSI G with no text after it: the line stays (git diff of a
+	// line of CRLF: "^M" in a color); erased by CSI K after it.
+	r = newRenderer()
+	r.write("\x1b[32m+foo\x1b[m\x1b[41m\r\x1b[m\nbar\x1b[G\nbaz\r\x1b[K\nqux\r\x1b[2Kq\nab\r\bc\n")
+	if got := lines(r); !reflect.DeepEqual(got, []string{"+foo", "bar", "", "q", "c"}) {
+		t.Errorf("carriage return %q", got)
+	}
+	if got := r.lines[0].spans; !reflect.DeepEqual(got, []span{{1, 4, "fg", 2}}) {
+		t.Errorf("carriage return spans %+v", got)
+	}
 	// Progress lines.
 	r = newRenderer()
 	r.write("Downloading file.tar.gz 10/100\nDownloading file.tar.gz 20/100\ndone\n")

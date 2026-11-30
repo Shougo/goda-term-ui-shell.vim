@@ -11,7 +11,9 @@ import (
 // colors (SGR) and attributes. It is not a terminal: a line can be
 // overwritten (\r, CSI G, CSI 2K, CSI A: a progress bar), and the rest of
 // the escape sequences are dropped (full-screen programs are for the UI
-// terminal).
+// terminal).  After \r or CSI G the line is overwritten only by text: with
+// none (git diff ends a line of CRLF with "\r" and an SGR) it stays, as in
+// a terminal.
 
 // attr is what a span highlights: "fg", "bg" (with a color 0-15), "bold",
 // "italic", "underline".
@@ -109,13 +111,20 @@ func (r *renderer) render(raw string) (outLine, int) {
 	var text strings.Builder
 	var spans []span
 	up := 0
+	// home: the cursor is back at the start of the line (\r, CSI G), and
+	// the next text overwrites it.
+	home := false
 	reset := func() {
 		text.Reset()
 		spans = nil
+		home = false
 	}
 	addText := func(s string) {
 		if s == "" {
 			return
+		}
+		if home {
+			reset()
 		}
 		col := text.Len() + 1
 		text.WriteString(s)
@@ -152,10 +161,12 @@ func (r *renderer) render(raw string) (outLine, int) {
 				switch final {
 				case 'G':
 					if len(params) == 0 || params[0] <= 1 {
-						reset()
+						home = true
 					}
 				case 'K':
-					if len(params) > 0 && params[0] == 2 {
+					// 2: the whole line; 0: from the cursor, all of
+					// it at the start.
+					if len(params) > 0 && params[0] == 2 || home && (len(params) == 0 || params[0] == 0) {
 						reset()
 					}
 				case 'A':
@@ -169,9 +180,14 @@ func (r *renderer) render(raw string) (outLine, int) {
 				}
 			})
 		case '\r':
-			reset()
+			home = true
 			i++
 		case '\b':
+			if home {
+				// Nothing before the start of the line.
+				i++
+				break
+			}
 			s := text.String()
 			if _, size := utf8.DecodeLastRuneInString(s); size > 0 {
 				s = s[:len(s)-size]
