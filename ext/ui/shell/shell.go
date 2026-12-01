@@ -167,21 +167,9 @@ func (t *instance) Redraw(ctx context.Context, h sdk.Host, a term.Args) error {
 	if err != nil {
 		return err
 	}
-	cwd := p.Cwd
-	if cwd == "" {
-		cwd = a.Context.Cwd
-	}
-	if v, err := h.Call(ctx, "expand", cwd); err == nil {
-		cwd, _ = v.(string)
-	}
-	if !isDir(cwd) {
-		v, err := h.Call(ctx, "confirm", cwd+" is not a directory.  Create?", "&Yes\n&No\n&Cancel")
-		if err != nil || toInt(v) != 1 {
-			return err
-		}
-		if err := os.MkdirAll(cwd, 0o755); err != nil {
-			return err
-		}
+	cwd, ok, err := startDirectory(ctx, h, p, a)
+	if err != nil || !ok {
+		return err
 	}
 	resolved, err := h.Call(ctx, "goda_term#ui#shell#_eval_params", p)
 	if err != nil {
@@ -206,45 +194,81 @@ func (t *instance) Redraw(ctx context.Context, h sdk.Host, a term.Args) error {
 		exists = toInt(v) == 1
 	}
 	if exists {
-		v, err := h.Call(ctx, "goda_term#ui#shell#_switch", p, bufnr)
-		if err != nil {
-			return err
-		}
-		if prevCwd != "" && cwd != prevCwd {
-			// Started in another directory: the shell goes there.
-			if err := t.newCdPrompt(ctx, h, p, cwd); err != nil {
-				return err
-			}
-			if err := t.cd(ctx, h, p, cwd); err != nil {
-				return err
-			}
-		} else if last, _ := v.(string); last == p.Prompt+" " {
-			if err := t.newCommandLine(ctx, h, p, ""); err != nil {
-				return err
-			}
-		}
+		err = t.showBuffer(ctx, h, p, bufnr, cwd, prevCwd)
 	} else {
-		if p.Prompt == "" || p.PromptPattern == "" {
-			return fmt.Errorf("goda-term: the params \"prompt\" and \"promptPattern\" of the ui shell must be set")
-		}
-		v, err := h.Call(ctx, "goda_term#ui#shell#_new", a.Options.Name, p)
-		if err != nil {
-			return err
-		}
-		t.mu.Lock()
-		t.bufnr = toInt(v)
-		bufnr = t.bufnr
-		t.cwd = cwd
-		t.mu.Unlock()
-		if err := t.newCommandLine(ctx, h, p, ""); err != nil {
-			return err
-		}
+		bufnr, err = t.newBuffer(ctx, h, p, a.Options.Name, cwd)
+	}
+	if err != nil {
+		return err
 	}
 	if _, err := h.Call(ctx, "setbufvar", bufnr, "goda_term_ui_shell_prompt_pattern", p.PromptPattern); err != nil {
 		return err
 	}
 	_, err = h.Call(ctx, "goda_term#ui#_init_variables", a.Options.Name, "shell", bufnr, cwd)
 	return err
+}
+
+// startDirectory is the directory of the start (that of the params, or of
+// the context), expanded, made if the user says so: ok is false when it is
+// not there.
+func startDirectory(ctx context.Context, h sdk.Host, p Params, a term.Args) (cwd string, ok bool, err error) {
+	cwd = p.Cwd
+	if cwd == "" {
+		cwd = a.Context.Cwd
+	}
+	if v, err := h.Call(ctx, "expand", cwd); err == nil {
+		cwd, _ = v.(string)
+	}
+	if isDir(cwd) {
+		return cwd, true, nil
+	}
+	v, err := h.Call(ctx, "confirm", cwd+" is not a directory.  Create?", "&Yes\n&No\n&Cancel")
+	if err != nil || toInt(v) != 1 {
+		return "", false, err
+	}
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		return "", false, err
+	}
+	return cwd, true, nil
+}
+
+// showBuffer shows the buffer bufnr of the session again: started in
+// another directory than prevCwd, the shell goes to cwd; at a prompt
+// without a command line, the prompt again.
+func (t *instance) showBuffer(ctx context.Context, h sdk.Host, p Params, bufnr int, cwd, prevCwd string) error {
+	v, err := h.Call(ctx, "goda_term#ui#shell#_switch", p, bufnr)
+	if err != nil {
+		return err
+	}
+	if prevCwd != "" && cwd != prevCwd {
+		// Started in another directory: the shell goes there.
+		if err := t.newCdPrompt(ctx, h, p, cwd); err != nil {
+			return err
+		}
+		return t.cd(ctx, h, p, cwd)
+	}
+	if last, _ := v.(string); last == p.Prompt+" " {
+		return t.newCommandLine(ctx, h, p, "")
+	}
+	return nil
+}
+
+// newBuffer makes the buffer of the session name in cwd, with its first
+// prompt.
+func (t *instance) newBuffer(ctx context.Context, h sdk.Host, p Params, name, cwd string) (int, error) {
+	if p.Prompt == "" || p.PromptPattern == "" {
+		return 0, fmt.Errorf("goda-term: the params \"prompt\" and \"promptPattern\" of the ui shell must be set")
+	}
+	v, err := h.Call(ctx, "goda_term#ui#shell#_new", name, p)
+	if err != nil {
+		return 0, err
+	}
+	t.mu.Lock()
+	t.bufnr = toInt(v)
+	bufnr := t.bufnr
+	t.cwd = cwd
+	t.mu.Unlock()
+	return bufnr, t.newCommandLine(ctx, h, p, "")
 }
 
 func (t *instance) current(ctx context.Context, h sdk.Host) (bool, error) {
@@ -719,11 +743,34 @@ func status(ok bool) int {
 // the next prompt.
 func (t *instance) output(h sdk.Host, p Params, j *pty.Pty, bufnr, promptLine int) {
 	ctx := context.Background()
-	password, err := regexp.Compile(p.PasswordPattern)
-	if err != nil {
+	o := &outputWriter{t: t, h: h, p: p, j: j, bufnr: bufnr, promptLine: promptLine, r: newRenderer()}
+	var err error
+	if o.password, err = regexp.Compile(p.PasswordPattern); err != nil {
 		printError(ctx, h, "passwordPattern: "+err.Error())
-		password = nil
+		o.password = nil
 	}
+	chunks := readChunks(j)
+	interval := time.Duration(max(p.FlushIntervalMs, 1)) * time.Millisecond
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+loop:
+	for {
+		select {
+		case c, ok := <-chunks:
+			if !ok {
+				break loop
+			}
+			o.write(ctx, c)
+		case <-tick.C:
+			o.flush(ctx)
+		}
+	}
+	o.flush(ctx)
+	o.end(ctx)
+}
+
+// readChunks is what j writes, until it ends.
+func readChunks(j *pty.Pty) <-chan string {
 	chunks := make(chan string)
 	go func() {
 		defer close(chunks)
@@ -741,82 +788,95 @@ func (t *instance) output(h sdk.Host, p Params, j *pty.Pty, bufnr, promptLine in
 			}
 		}
 	}()
-	r := newRenderer()
-	var da1 da1Scanner
-	interval := time.Duration(max(p.FlushIntervalMs, 1)) * time.Millisecond
-	tick := time.NewTicker(interval)
-	defer tick.Stop()
-	// ours: the command is still that of the buffer (a new prompt ends
-	// it, and the output is no more written then).
-	ours := func() bool {
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		return t.job == j
-	}
-	flush := func() {
-		first, lines := r.take()
-		if len(lines) == 0 || !ours() {
-			return
-		}
-		texts := make([]string, len(lines))
-		hls := [][]any{}
-		for i, l := range lines {
-			texts[i] = l.text
-			for _, s := range l.spans {
-				if g, name, prio := p.ANSIColorHighlights.group(s); g != "" {
-					hls = append(hls, []any{i, s.col, s.length, g, name, prio})
-				}
-			}
-		}
-		if _, err := h.Call(ctx, "goda_term#ui#shell#_flush", bufnr, promptLine+1+first, texts, hls); err != nil {
+	return chunks
+}
+
+// outputWriter writes the output of the command j in the buffer bufnr,
+// after the line promptLine.
+type outputWriter struct {
+	t          *instance
+	h          sdk.Host
+	p          Params
+	j          *pty.Pty
+	bufnr      int
+	promptLine int
+	r          *renderer
+	da1        da1Scanner
+	// password: the prompt of a password (passwordPattern; nil: none).
+	password *regexp.Regexp
+}
+
+// ours: the command is still that of the buffer (a new prompt ends it, and
+// the output is no more written then).
+func (o *outputWriter) ours() bool {
+	o.t.mu.Lock()
+	defer o.t.mu.Unlock()
+	return o.t.job == o.j
+}
+
+// write renders c, answers the device attributes it asks (DA1), and asks a
+// password it prompts for.
+func (o *outputWriter) write(ctx context.Context, c string) {
+	o.r.write(c)
+	if n := o.da1.count(c); n > 0 && o.j.Terminal() {
+		if _, err := o.j.Write([]byte(strings.Repeat(da1Reply, n))); err != nil {
 			log.Printf("goda-term: %v", err)
 		}
 	}
-loop:
-	for {
-		select {
-		case c, ok := <-chunks:
-			if !ok {
-				break loop
-			}
-			r.write(c)
-			if n := da1.count(c); n > 0 && j.Terminal() {
-				if _, err := j.Write([]byte(strings.Repeat(da1Reply, n))); err != nil {
-					log.Printf("goda-term: %v", err)
-				}
-			}
-			if password != nil && password.MatchString(c) {
-				flush()
-				_ = h.Cmd(ctx, "normal! zz")
-				v, err := h.Call(ctx, "inputsecret", "Password: ")
-				s, _ := v.(string)
-				if err == nil {
-					_, _ = j.Write([]byte(s + "\n"))
-				}
-			}
-		case <-tick.C:
-			flush()
+	if o.password != nil && o.password.MatchString(c) {
+		o.flush(ctx)
+		_ = o.h.Cmd(ctx, "normal! zz")
+		v, err := o.h.Call(ctx, "inputsecret", "Password: ")
+		s, _ := v.(string)
+		if err == nil {
+			_, _ = o.j.Write([]byte(s + "\n"))
 		}
 	}
-	flush()
-	code := j.Wait()
+}
+
+// flush writes the lines changed in the buffer, with their colors.
+func (o *outputWriter) flush(ctx context.Context) {
+	first, lines := o.r.take()
+	if len(lines) == 0 || !o.ours() {
+		return
+	}
+	texts := make([]string, len(lines))
+	hls := [][]any{}
+	for i, l := range lines {
+		texts[i] = l.text
+		for _, s := range l.spans {
+			if g, name, prio := o.p.ANSIColorHighlights.group(s); g != "" {
+				hls = append(hls, []any{i, s.col, s.length, g, name, prio})
+			}
+		}
+	}
+	if _, err := o.h.Call(ctx, "goda_term#ui#shell#_flush", o.bufnr, o.promptLine+1+first, texts, hls); err != nil {
+		log.Printf("goda-term: %v", err)
+	}
+}
+
+// end waits for the command, says how it exited (and how long it took, for
+// time), then goes on with the list or the next prompt.
+func (o *outputWriter) end(ctx context.Context) {
+	t, h := o.t, o.h
+	code := o.j.Wait()
 	t.mu.Lock()
-	mine := t.job == j
+	mine := t.job == o.j
 	if mine {
 		t.job = nil
 	}
 	start := t.startTime
 	t.startTime = time.Time{}
 	t.mu.Unlock()
-	j.Close()
+	o.j.Close()
 	if !mine {
 		return
 	}
 	if code != 0 {
-		_, _ = h.Call(ctx, "goda_term#ui#shell#_message", bufnr, fmt.Sprintf("goda-term: exit %d", code))
+		_, _ = h.Call(ctx, "goda_term#ui#shell#_message", o.bufnr, fmt.Sprintf("goda-term: exit %d", code))
 	}
 	if !start.IsZero() {
-		_, _ = h.Call(ctx, "goda_term#ui#shell#_message", bufnr,
+		_, _ = h.Call(ctx, "goda_term#ui#shell#_message", o.bufnr,
 			fmt.Sprintf("goda-term: %d ms", time.Since(start).Milliseconds()))
 	}
 	// The next command of the list ("a && b").
@@ -826,7 +886,7 @@ loop:
 		}
 		return
 	}
-	if err := t.newCommandLine(ctx, h, p, ""); err != nil {
+	if err := t.newCommandLine(ctx, h, o.p, ""); err != nil {
 		log.Printf("goda-term: %v", err)
 	}
 }

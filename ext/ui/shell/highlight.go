@@ -78,58 +78,82 @@ type hlEnv struct {
 // (the command, an option, a path), then what is in them, which is over.
 func highlightSpans(line string, env hlEnv) []hlSpan {
 	var out, inner []hlSpan
-	command := true
-	// pre: the precommand before (its options, then the command).
-	pre := ""
-	skip, file := false, false
+	st := hlState{command: true}
 	for _, w := range scanWords(line) {
 		inner = append(inner, w.inner...)
-		raw := line[w.start:w.end]
-		switch {
-		case w.newline:
-			// As a separator (after one: the same).
-			command, pre, skip, file = true, "", false, false
-		case w.comment:
-			out = append(out, hlSpan{w.start, w.end, "comment"})
-		case w.redirect:
-			out = append(out, hlSpan{w.start, w.end, "redirect"})
-			file = w.file
-		case file:
-			// The file of a redirection (not the command).
-			file = false
-			if w.simple && env.exists(w.text) {
-				out = append(out, hlSpan{w.start, w.end, "path"})
-			}
-		case w.separator:
-			// The next word is a command again.
-			out = append(out, hlSpan{w.start, w.end, "separator"})
-			command, pre, skip = true, "", false
-		case skip:
-			// (The argument of an option of sudo.)
-			skip = false
-		case command && assignment.MatchString(raw):
-			eq := strings.IndexByte(raw, '=')
-			out = append(out, hlSpan{w.start, w.start + eq + 1, "assignment"})
-		case command && pre != "" && strings.HasPrefix(raw, "-"):
-			out = append(out, hlSpan{w.start, w.end, "option"})
-			skip = pre == "sudo" && slices.Contains(sudoArgOptions, raw)
-		case command:
-			if kind := env.commandKind(w); kind != "" {
-				out = append(out, hlSpan{w.start, w.end, kind})
-			}
-			pre = ""
-			if w.simple && slices.Contains(precommands, w.text) {
-				pre = w.text
-			} else {
-				command = false
-			}
-		case strings.HasPrefix(raw, "-"):
-			out = append(out, hlSpan{w.start, w.end, "option"})
-		case w.simple && env.exists(w.text):
-			out = append(out, hlSpan{w.start, w.end, "path"})
+		if s, ok := st.span(w, line[w.start:w.end], env); ok {
+			out = append(out, s)
 		}
 	}
 	return append(out, inner...)
+}
+
+// hlState is where highlightSpans is in the command line.
+type hlState struct {
+	// command: the next word is the command (or an assignment, or an
+	// option of the precommand pre before).
+	command bool
+	pre     string
+	// skip: the argument of an option of sudo; file: the file of a
+	// redirection.
+	skip, file bool
+}
+
+// span is the span of the word w (raw: as typed), if any, and moves st past
+// it.
+func (st *hlState) span(w hlWord, raw string, env hlEnv) (hlSpan, bool) {
+	kind := ""
+	switch {
+	case w.newline:
+		// As a separator (after one: the same).
+		*st = hlState{command: true}
+	case w.comment:
+		kind = "comment"
+	case w.redirect:
+		kind = "redirect"
+		st.file = w.file
+	case st.file:
+		// The file of a redirection (not the command).
+		st.file = false
+		if w.simple && env.exists(w.text) {
+			kind = "path"
+		}
+	case w.separator:
+		// The next word is a command again.
+		kind = "separator"
+		st.command, st.pre, st.skip = true, "", false
+	case st.skip:
+		// (The argument of an option of sudo.)
+		st.skip = false
+	case st.command:
+		return st.commandSpan(w, raw, env)
+	case strings.HasPrefix(raw, "-"):
+		kind = "option"
+	case w.simple && env.exists(w.text):
+		kind = "path"
+	}
+	return hlSpan{w.start, w.end, kind}, kind != ""
+}
+
+// commandSpan is the span of the word w where a command is: an
+// assignment, an option of the precommand, or the command.
+func (st *hlState) commandSpan(w hlWord, raw string, env hlEnv) (hlSpan, bool) {
+	switch {
+	case assignment.MatchString(raw):
+		eq := strings.IndexByte(raw, '=')
+		return hlSpan{w.start, w.start + eq + 1, "assignment"}, true
+	case st.pre != "" && strings.HasPrefix(raw, "-"):
+		st.skip = st.pre == "sudo" && slices.Contains(sudoArgOptions, raw)
+		return hlSpan{w.start, w.end, "option"}, true
+	}
+	kind := env.commandKind(w)
+	st.pre = ""
+	if w.simple && slices.Contains(precommands, w.text) {
+		st.pre = w.text
+	} else {
+		st.command = false
+	}
+	return hlSpan{w.start, w.end, kind}, kind != ""
 }
 
 // commandKind is the kind of the command w: what it runs.

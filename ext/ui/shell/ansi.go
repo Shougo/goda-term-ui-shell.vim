@@ -295,52 +295,68 @@ func (r *renderer) sgr(params []int) {
 		params = []int{0}
 	}
 	for i := 0; i < len(params); i++ {
-		switch p := params[i]; {
-		case p == 0:
-			r.st = plain
-		case p == 1:
-			r.st.bold = true
-		case p == 3:
-			r.st.italic = true
-		case p == 4:
-			r.st.underline = true
-		case p == 22:
-			r.st.bold = false
-		case p == 23:
-			r.st.italic = false
-		case p == 24:
-			r.st.underline = false
-		case 30 <= p && p <= 37:
-			r.st.fg = p - 30
-		case 90 <= p && p <= 97:
-			r.st.fg = p - 90 + 8
-		case p == 39:
-			r.st.fg = -1
-		case 40 <= p && p <= 47:
-			r.st.bg = p - 40
-		case 100 <= p && p <= 107:
-			r.st.bg = p - 100 + 8
-		case p == 49:
-			r.st.bg = -1
-		case p == 38 || p == 48:
+		p := params[i]
+		if p == 38 || p == 48 {
 			// 256 colors (5;n) and true colors (2;r;g;b): only the 16 of
 			// the highlights.
-			color := -1
-			if i+2 < len(params) && params[i+1] == 5 {
-				if n := params[i+2]; n < 16 {
-					color = n
-				}
-				i += 2
-			} else if i+4 < len(params) && params[i+1] == 2 {
-				i += 4
-			}
+			color, n := extendedColor(params[i+1:])
+			i += n
 			if p == 38 {
 				r.st.fg = color
 			} else {
 				r.st.bg = color
 			}
+			continue
 		}
+		r.st = r.st.with(p)
 	}
+}
+
+// extendedColor is the color of the params after 38 or 48 (-1: not one of
+// the 16), and how many of them it is.
+func extendedColor(params []int) (color, n int) {
+	switch {
+	case len(params) > 1 && params[0] == 5:
+		if params[1] < 16 {
+			return params[1], 2
+		}
+		return -1, 2
+	case len(params) > 3 && params[0] == 2:
+		return -1, 4
+	}
+	return -1, 0
+}
+
+// with is st with the SGR attribute p (but 38 and 48).
+func (st style) with(p int) style {
+	switch {
+	case p == 0:
+		return plain
+	case p == 1, p == 22:
+		st.bold = p == 1
+	case p == 3, p == 23:
+		st.italic = p == 3
+	case p == 4, p == 24:
+		st.underline = p == 4
+	case 30 <= p && p <= 37, 90 <= p && p <= 97, p == 39:
+		st.fg = sgrColor(p, 30)
+	case 40 <= p && p <= 47, 100 <= p && p <= 107, p == 49:
+		st.bg = sgrColor(p, 40)
+	}
+	return st
+}
+
+// sgrColor is the color of p, of the SGR attributes from base (30 for the
+// foreground, 40 for the background): base..base+7, base+60..base+67 (the
+// bright ones, 8..15), and base+9 (the default, -1).
+func sgrColor(p, base int) int {
+	switch {
+	case p == base+9:
+		return -1
+	case p >= base+60:
+		return p - base - 60 + 8
+	}
+	return p - base
 }
 
 var (

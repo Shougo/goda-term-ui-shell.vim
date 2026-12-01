@@ -562,6 +562,42 @@ func parsePipeline(cwd, input string, getenv func(string) (string, bool)) ([]par
 
 // parseCommand parses the tokens of one command.
 func parseCommand(cwd string, toks []token, getenv func(string) (string, bool)) (parsed, error) {
+	env, n := parseAssignments(toks)
+	lookup := func(name string) (string, bool) {
+		if v, ok := env[name]; ok {
+			return v, true
+		}
+		return getenv(name)
+	}
+	var args []string
+	var redirs []redirection
+	rest := toks[n:]
+	for k := 0; k < len(rest); k++ {
+		t := rest[k]
+		if t.op == "" {
+			args = append(args, expandArg(cwd, t, lookup)...)
+			continue
+		}
+		r := t.redir
+		if r.dup < 0 {
+			if k+1 >= len(rest) || rest[k+1].op != "" {
+				return parsed{}, fmt.Errorf("%w %q", errNoFile, t.text)
+			}
+			k++
+			path, err := redirectPath(cwd, rest[k], lookup)
+			if err != nil {
+				return parsed{}, err
+			}
+			r.path = path
+		}
+		redirs = append(redirs, r)
+	}
+	return parsed{env, args, redirs}, nil
+}
+
+// parseAssignments is the NAME=value of the start of toks, and how many
+// tokens they are.
+func parseAssignments(toks []token) (map[string]string, int) {
 	env := map[string]string{}
 	i := 0
 	for ; i < len(toks); i++ {
@@ -579,60 +615,44 @@ func parseCommand(cwd string, toks []token, getenv func(string) (string, bool)) 
 				val += " " + toks[i].text
 			}
 		}
-		switch {
-		case len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"':
-			val = doubleEscape.ReplaceAllStringFunc(val[1:len(val)-1], func(s string) string {
-				switch s[1] {
-				case 'n':
-					return "\n"
-				case 'r':
-					return "\r"
-				case 't':
-					return "\t"
-				}
-				return s[1:]
-			})
-		case len(val) >= 2 && val[0] == '\'' && val[len(val)-1] == '\'':
-			val = singleEscape.ReplaceAllString(val[1:len(val)-1], "$1")
-		default:
-			val = plainEscape.ReplaceAllString(val, "$1")
-		}
-		env[key] = val
+		env[key] = assignedValue(val)
 	}
-	lookup := func(name string) (string, bool) {
-		if v, ok := env[name]; ok {
-			return v, true
-		}
-		return getenv(name)
-	}
-	var args []string
-	var redirs []redirection
-	rest := toks[i:]
-	for k := 0; k < len(rest); k++ {
-		t := rest[k]
-		switch {
-		case t.op != "":
-			r := t.redir
-			if r.dup < 0 {
-				if k+1 >= len(rest) || rest[k+1].op != "" {
-					return parsed{}, fmt.Errorf("%w %q", errNoFile, t.text)
-				}
-				k++
-				words := expandArg(cwd, rest[k], lookup)
-				if len(words) != 1 {
-					return parsed{}, fmt.Errorf("%w: %s", errAmbiguous, rest[k].text)
-				}
-				r.path = words[0]
-				if !filepath.IsAbs(r.path) {
-					r.path = filepath.Join(cwd, r.path)
-				}
+	return env, i
+}
+
+// assignedValue is the value of NAME=val: in its quotes, with its escapes.
+func assignedValue(val string) string {
+	switch {
+	case len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"':
+		return doubleEscape.ReplaceAllStringFunc(val[1:len(val)-1], func(s string) string {
+			switch s[1] {
+			case 'n':
+				return "\n"
+			case 'r':
+				return "\r"
+			case 't':
+				return "\t"
 			}
-			redirs = append(redirs, r)
-		default:
-			args = append(args, expandArg(cwd, t, lookup)...)
-		}
+			return s[1:]
+		})
+	case len(val) >= 2 && val[0] == '\'' && val[len(val)-1] == '\'':
+		return singleEscape.ReplaceAllString(val[1:len(val)-1], "$1")
 	}
-	return parsed{env, args, redirs}, nil
+	return plainEscape.ReplaceAllString(val, "$1")
+}
+
+// redirectPath is the file of a redirection, the word tok: one file, from
+// cwd.
+func redirectPath(cwd string, tok token, lookup func(string) (string, bool)) (string, error) {
+	words := expandArg(cwd, tok, lookup)
+	if len(words) != 1 {
+		return "", fmt.Errorf("%w: %s", errAmbiguous, tok.text)
+	}
+	path := words[0]
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(cwd, path)
+	}
+	return path, nil
 }
 
 func expandArg(cwd string, t token, lookup func(string) (string, bool)) []string {
