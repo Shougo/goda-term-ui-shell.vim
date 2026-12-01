@@ -172,6 +172,8 @@ startInsert		(boolean)
 
 userPrompt		(string)
 		A Vim expression shown above the prompt (lines by "\n").
+		Evaluated for each prompt; to change it later (when a job of
+		it ends), see |goda_term#ui#shell#redraw_user_prompt()|.
 
 userPromptHighlight	(string)
 		Default: "Special"
@@ -206,5 +208,36 @@ send		{str}: executed.  With {noSaveHistory} (v:true), it is not
 setCommandLine	{str}: the command line of a new prompt.
 terminate	End the command running.
 
+==============================================================================
+FUNCTIONS                                        *goda-term-ui-shell-functions*
+
+                                *goda_term#ui#shell#redraw_user_prompt()*
+goda_term#ui#shell#redraw_user_prompt([{bufnr}])
+		Evaluate the user prompt ("userPrompt") of the prompt of
+		{bufnr} again (every buffer of the UI shell without it), and
+		draw it when it changed: the command line typed and the cursor
+		stay.  Nothing while a command runs, nor for a buffer not in a
+		window (the expression is evaluated in its window).
+		For a user prompt that takes time, as the status of git: give
+		what is known at once, run a job, and call this when it ends:
+>vim
+	function! MyGitStatus() abort
+	  if !exists('s:status')
+	    let s:status = ''
+	    call job_start(['git', 'status', '--porcelain=v2', '--branch'],
+	          \ #{close_cb: { ch -> s:done(ch) }})
+	  endif
+	  return s:status
+	endfunction
+	function! s:done(ch) abort
+	  let lines = []
+	  while ch_status(a:ch) ==# 'buffered'
+	    call add(lines, ch_read(a:ch))
+	  endwhile
+	  let s:status = ' ' .. len(lines) .. ' lines'
+	  call goda_term#ui#shell#redraw_user_prompt()
+	  unlet s:status
+	endfunction
+<
 ==============================================================================
 vim:tw=78:ts=8:noet:ft=help:norl:

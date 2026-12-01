@@ -94,7 +94,7 @@ function! s:shell() abort
         \ shellHistoryPath: history,
         \ aliases: #{greet: 'echo aliased', shout: 'tr a-z A-Z | cut -c'},
         \ ansiColorHighlights: #{fgs: repeat(['TestRed'], 16), bold: 'TestBold'},
-        \ userPrompt: '"| user"',
+        \ userPrompt: 'get(g:, "test_user_prompt", "| user")',
         \ noSaveHistoryCommands: ['history'],
         \ }}}
   enew
@@ -118,6 +118,25 @@ function! s:shell() abort
   doautocmd TextChanged
   call s:check('prompt undone', [getline('$'), s:highlights(line('$'))],
         \ ['% ', [[1, 1, 'Identifier', 1]]])
+
+  " The user prompt drawn again (as a job of it ended): its lines change,
+  " the command line typed and the cursor in it stay.
+  call setline('$', '% echo typed')
+  call cursor('$', 8)
+  let g:test_user_prompt = "| one\n| two"
+  call goda_term#ui#shell#redraw_user_prompt()
+  call s:check('user prompt redrawn', [getline(1, '$'), b:goda_term_ui_shell_prompt_lnum,
+        \ line('.'), col('.')], [['| one', '| two', '% echo typed'], 3, 3, 8])
+  call s:check('user prompt highlight', [s:highlights(1), s:highlights(2)],
+        \ [[[1, 5, 'Special', 1]], [[1, 5, 'Special', 1]]])
+  let tick = b:changedtick
+  call goda_term#ui#shell#redraw_user_prompt(s:buf)
+  call s:check('user prompt the same', b:changedtick, tick)
+  unlet g:test_user_prompt
+  call goda_term#ui#shell#redraw_user_prompt()
+  call s:check('user prompt back', [getline(1, '$'), b:goda_term_ui_shell_prompt_lnum, line('.')],
+        \ [['| user', '% echo typed'], 2, 2])
+  call setline('$', '% ')
 
   if has('win32')
     " A command in ConPTY, and its output.

@@ -102,17 +102,72 @@ function! goda_term#ui#shell#_new_command_line(bufnr, params, command_line) abor
   call setbufvar(a:bufnr, '&modified', 0)
   let lnum = len(getbufline(a:bufnr, 1, '$')) - len(rest)
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', lnum)
+  " For goda_term#ui#shell#redraw_user_prompt().
+  call setbufvar(a:bufnr, 'goda_term_ui_shell_user_prompt', #{
+        \ expr: a:params.userPrompt, highlight: a:params.userPromptHighlight,
+        \ lines: len(user_prompts)})
   if a:command_line !=# ''
     call s:notify_command_line(a:bufnr)
   endif
-  let row = lnum - 1
-  for _ in user_prompts
-    call s:highlight(a:params.userPromptHighlight, 'userPrompt', 1, a:bufnr, row, 1, 0)
-    let row -= 1
-  endfor
+  call s:highlight_user_prompt(a:bufnr, lnum, len(user_prompts), a:params.userPromptHighlight)
   call s:highlight_prompt(a:bufnr)
   call goda_term#ui#shell#_move_cursor_last(a:bufnr)
   " Also when the output of a command ended (no key, no redraw).
+  redraw
+endfunction
+
+" The {count} lines of the user prompt above the prompt of line {lnum}.
+function! s:highlight_user_prompt(bufnr, lnum, count, group) abort
+  for row in range(a:lnum - a:count, a:lnum - 1)
+    call s:highlight(a:group, 'userPrompt', 1, a:bufnr, row, 1, 0)
+  endfor
+endfunction
+
+" The user prompt of the prompt of {bufnr} (0: every buffer of the UI shell)
+" evaluated again and drawn, when it is not the same: for a user prompt
+" that changes later (the result of a job). Not while a command runs (its
+" prompt is gone), nor in a buffer not shown (the expression is evaluated
+" in its window: getcwd() is its own).
+function! goda_term#ui#shell#redraw_user_prompt(bufnr = 0) abort
+  let bufnrs = a:bufnr > 0 ? [a:bufnr]
+        \ : getbufinfo()->filter({ _, b ->
+        \   getbufvar(b.bufnr, '&filetype') ==# 'goda-term-shell' })
+        \ ->map({ _, b -> b.bufnr })
+  for bufnr in bufnrs
+    call s:redraw_user_prompt(bufnr)
+  endfor
+endfunction
+
+function! s:redraw_user_prompt(bufnr) abort
+  let user = getbufvar(a:bufnr, 'goda_term_ui_shell_user_prompt', {})
+  let lnum = getbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', 0)
+  let winid = get(win_findbuf(a:bufnr), 0, -1)
+  if empty(user) || user.expr ==# '' || lnum <= 0 || winid < 0
+    return
+  endif
+  let s:user_prompt = []
+  call win_execute(winid,
+        \ 'let s:user_prompt = split(eval(' . string(user.expr) . '), "\n")')
+  let lines = s:user_prompt
+  let first = lnum - user.lines
+  if lines ==# getbufline(a:bufnr, first, lnum - 1)
+    return
+  endif
+  " The lines above the prompt: the cursor in the prompt stays in it.
+  if user.lines > 0
+    silent call deletebufline(a:bufnr, first, lnum - 1)
+  endif
+  if !empty(lines)
+    call appendbufline(a:bufnr, first - 1, lines)
+  endif
+  let lnum += len(lines) - user.lines
+  call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', lnum)
+  call setbufvar(a:bufnr, 'goda_term_ui_shell_user_prompt',
+        \ extend(user, #{lines: len(lines)}))
+  call setbufvar(a:bufnr, '&modified', 0)
+  call s:highlight_user_prompt(a:bufnr, lnum, len(lines), user.highlight)
+  " The highlight of the command line typed: of the lines as they are now.
+  call s:notify_command_line(a:bufnr)
   redraw
 endfunction
 
