@@ -212,26 +212,11 @@ func scanWords(line string) []hlWord {
 	var words []hlWord
 	i := 0
 	for i < len(line) {
-		// Spaces, and a backslash at the end of a line.
-		switch {
-		case line[i] == ' ' || line[i] == '\t':
-			i++
-			continue
-		case line[i] == '\n':
-			words = append(words, hlWord{start: i, end: i, newline: true})
-			i++
-			continue
-		case strings.HasPrefix(line[i:], "\\\n"):
-			i += 2
-			continue
-		case line[i] == '#' && (i == 0 || strings.IndexByte(" \t\n;&|", line[i-1]) >= 0):
-			// (As scanList reads it.)
-			end := strings.IndexByte(line[i:], '\n')
-			if end < 0 {
-				end = len(line) - i
+		if w, n, ok := blankAt(line, i); ok {
+			if w != nil {
+				words = append(words, *w)
 			}
-			words = append(words, hlWord{start: i, end: i + end, comment: true})
-			i += end
+			i += n
 			continue
 		}
 		if n := separatorAt(line, i); n > 0 {
@@ -245,57 +230,88 @@ func scanWords(line string) []hlWord {
 			i += n
 			continue
 		}
-		w := hlWord{start: i, simple: true}
-		var text strings.Builder
-	word:
-		for i < len(line) {
-			c := line[i]
-			switch {
-			case c == ' ' || c == '\t' || c == '\n' || strings.HasPrefix(line[i:], "\\\n") ||
-				c == '<' || c == '>' || separatorAt(line, i) > 0:
-				break word
-			case c == '\'':
-				end := strings.IndexByte(line[i+1:], '\'')
-				if end < 0 {
-					end = len(line)
-				} else {
-					end += i + 2
-				}
-				w.inner = append(w.inner, hlSpan{i, end, "singleQuote"})
-				w.simple = false
-				i = end
-			case c == '"':
-				i = scanDouble(line, i, &w)
-				w.simple = false
-			case c == '\\':
-				end := min(i+2, len(line))
-				w.inner = append(w.inner, hlSpan{i, end, "escape"})
-				w.simple = false
-				i = end
-			case c == '$':
-				end := scanVariable(line, i)
-				if end == i+1 {
-					// A "$" alone.
-					text.WriteByte(c)
-					i++
-					continue
-				}
-				w.inner = append(w.inner, hlSpan{i, end, "variable"})
-				w.simple = false
-				i = end
-			case c == '*' || c == '?' || c == '[':
-				w.inner = append(w.inner, hlSpan{i, i + 1, "glob"})
-				w.simple = false
-				i++
-			default:
-				text.WriteByte(c)
-				i++
-			}
-		}
-		w.end, w.text = i, text.String()
+		var w hlWord
+		w, i = scanWord(line, i)
 		words = append(words, w)
 	}
 	return words
+}
+
+// blankAt reads what is no word at i: spaces, a backslash at the end of a
+// line, a new line (a word of its own) or a comment (as scanList reads
+// it). n is its length; ok is false for a word.
+func blankAt(line string, i int) (w *hlWord, n int, ok bool) {
+	switch {
+	case line[i] == ' ' || line[i] == '\t':
+		return nil, 1, true
+	case line[i] == '\n':
+		return &hlWord{start: i, end: i, newline: true}, 1, true
+	case strings.HasPrefix(line[i:], "\\\n"):
+		return nil, 2, true
+	case line[i] == '#' && (i == 0 || strings.IndexByte(" \t\n;&|", line[i-1]) >= 0):
+		end := strings.IndexByte(line[i:], '\n')
+		if end < 0 {
+			end = len(line) - i
+		}
+		return &hlWord{start: i, end: i + end, comment: true}, end, true
+	}
+	return nil, 0, false
+}
+
+// scanWord reads the word at i, with its spans (quotes, escapes, variables,
+// globs): the index after it.
+func scanWord(line string, i int) (hlWord, int) {
+	w := hlWord{start: i, simple: true}
+	var text strings.Builder
+	for i < len(line) {
+		c := line[i]
+		if c == ' ' || c == '\t' || c == '\n' || strings.HasPrefix(line[i:], "\\\n") ||
+			c == '<' || c == '>' || separatorAt(line, i) > 0 {
+			break
+		}
+		end, span := wordPart(line, i, &w)
+		switch span {
+		case "":
+			text.WriteString(line[i:end])
+		case "doubleQuote":
+			// (Its spans are in w.)
+			w.simple = false
+		default:
+			w.inner = append(w.inner, hlSpan{i, end, span})
+			w.simple = false
+		}
+		i = end
+	}
+	w.end, w.text = i, text.String()
+	return w, i
+}
+
+// wordPart reads the part of a word at i: the index after it, and the
+// kind of its span ("": text). A double quote adds its spans to w itself
+// (scanDouble).
+func wordPart(line string, i int, w *hlWord) (end int, span string) {
+	switch c := line[i]; {
+	case c == '\'':
+		end := strings.IndexByte(line[i+1:], '\'')
+		if end < 0 {
+			return len(line), "singleQuote"
+		}
+		return end + i + 2, "singleQuote"
+	case c == '"':
+		return scanDouble(line, i, w), "doubleQuote"
+	case c == '\\':
+		return min(i+2, len(line)), "escape"
+	case c == '$':
+		end := scanVariable(line, i)
+		if end == i+1 {
+			// A "$" alone.
+			return i + 1, ""
+		}
+		return end, "variable"
+	case c == '*' || c == '?' || c == '[':
+		return i + 1, "glob"
+	}
+	return i + 1, ""
 }
 
 // separatorAt is the length of the operator between commands at i ("&&",

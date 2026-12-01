@@ -163,3 +163,22 @@ func TestSplitList(t *testing.T) {
 		}
 	}
 }
+
+// The command line after "time": as it is typed (its quotes and
+// redirections), or its words.
+func TestTimedLine(t *testing.T) {
+	for _, c := range []struct {
+		line string
+		args []string
+		want string
+	}{
+		{`time echo 'a  b' > f`, []string{"echo", "a  b"}, `echo 'a  b' > f`},
+		{"  time\tls", []string{"ls"}, "ls"},
+		// Not typed so (an alias, say): its words.
+		{"t ls -l", []string{"ls", "-l"}, "ls -l"},
+	} {
+		if got := timedLine(c.line, c.args); got != c.want {
+			t.Errorf("timedLine(%q) = %q, want %q", c.line, got, c.want)
+		}
+	}
+}

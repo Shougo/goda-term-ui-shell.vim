@@ -108,45 +108,7 @@ func (r *renderer) take() (first int, lines []outLine) {
 
 // render is the line of raw, and how many lines up it overwrites (CSI A).
 func (r *renderer) render(raw string) (outLine, int) {
-	var text strings.Builder
-	var spans []span
-	up := 0
-	// home: the cursor is back at the start of the line (\r, CSI G), and
-	// the next text overwrites it.
-	home := false
-	reset := func() {
-		text.Reset()
-		spans = nil
-		home = false
-	}
-	addText := func(s string) {
-		if s == "" {
-			return
-		}
-		if home {
-			reset()
-		}
-		col := text.Len() + 1
-		text.WriteString(s)
-		add := func(attr string, color int) {
-			spans = append(spans, span{col, len(s), attr, color})
-		}
-		if r.st.bg >= 0 {
-			add("bg", r.st.bg)
-		}
-		if r.st.fg >= 0 {
-			add("fg", r.st.fg)
-		}
-		if r.st.bold {
-			add("bold", 0)
-		}
-		if r.st.italic {
-			add("italic", 0)
-		}
-		if r.st.underline {
-			add("underline", 0)
-		}
-	}
+	l := lineRender{r: r}
 	start := 0
 	for i := 0; i < len(raw); {
 		c := raw[i]
@@ -154,55 +116,111 @@ func (r *renderer) render(raw string) (outLine, int) {
 			i++
 			continue
 		}
-		addText(raw[start:i])
+		l.addText(raw[start:i])
 		switch c {
 		case '\x1b':
-			i = r.escape(raw, i, func(final byte, params []int) {
-				switch final {
-				case 'G':
-					if len(params) == 0 || params[0] <= 1 {
-						home = true
-					}
-				case 'K':
-					// 2: the whole line; 0: from the cursor, all of
-					// it at the start.
-					if len(params) > 0 && params[0] == 2 || home && (len(params) == 0 || params[0] == 0) {
-						reset()
-					}
-				case 'A':
-					up = 1
-					if len(params) > 0 && params[0] > 1 {
-						up = params[0]
-					}
-					reset()
-				case 'J':
-					reset()
-				}
-			})
+			i = r.escape(raw, i, l.csi)
 		case '\r':
-			home = true
+			l.home = true
 			i++
 		case '\b':
-			if home {
-				// Nothing before the start of the line.
-				i++
-				break
-			}
-			s := text.String()
-			if _, size := utf8.DecodeLastRuneInString(s); size > 0 {
-				s = s[:len(s)-size]
-				text.Reset()
-				text.WriteString(s)
-				spans = clip(spans, len(s))
-			}
+			l.backspace()
 			i++
 		default:
 			i++
 		}
 		start = i
 	}
-	addText(raw[start:])
-	return outLine{text.String(), spans}, up
+	l.addText(raw[start:])
+	return outLine{l.text.String(), l.spans}, l.up
+}
+
+// lineRender is the rendering of a line: its text and spans so far.
+type lineRender struct {
+	r     *renderer
+	text  strings.Builder
+	spans []span
+	// up: the lines up it overwrites (CSI A).
+	up int
+	// home: the cursor is back at the start of the line (\r, CSI G), and
+	// the next text overwrites it.
+	home bool
+}
+
+func (l *lineRender) reset() {
+	l.text.Reset()
+	l.spans = nil
+	l.home = false
+}
+
+// addText adds s, with the attributes of now.
+func (l *lineRender) addText(s string) {
+	if s == "" {
+		return
+	}
+	if l.home {
+		l.reset()
+	}
+	col := l.text.Len() + 1
+	l.text.WriteString(s)
+	add := func(attr string, color int) {
+		l.spans = append(l.spans, span{col, len(s), attr, color})
+	}
+	st := l.r.st
+	if st.bg >= 0 {
+		add("bg", st.bg)
+	}
+	if st.fg >= 0 {
+		add("fg", st.fg)
+	}
+	if st.bold {
+		add("bold", 0)
+	}
+	if st.italic {
+		add("italic", 0)
+	}
+	if st.underline {
+		add("underline", 0)
+	}
+}
+
+// csi does the CSI of the final byte with params that moves the cursor or
+// erases (not SGR).
+func (l *lineRender) csi(final byte, params []int) {
+	switch final {
+	case 'G':
+		if len(params) == 0 || params[0] <= 1 {
+			l.home = true
+		}
+	case 'K':
+		// 2: the whole line; 0: from the cursor, all of it at the start.
+		if len(params) > 0 && params[0] == 2 || l.home && (len(params) == 0 || params[0] == 0) {
+			l.reset()
+		}
+	case 'A':
+		l.up = 1
+		if len(params) > 0 && params[0] > 1 {
+			l.up = params[0]
+		}
+		l.reset()
+	case 'J':
+		l.reset()
+	}
+}
+
+// backspace takes the last character back (nothing before the start of
+// the line).
+func (l *lineRender) backspace() {
+	if l.home {
+		return
+	}
+	s := l.text.String()
+	if _, size := utf8.DecodeLastRuneInString(s); size > 0 {
+		s = s[:len(s)-size]
+		l.text.Reset()
+		l.text.WriteString(s)
+		l.spans = clip(l.spans, len(s))
+	}
 }
 
 // clip is spans within the first n bytes.

@@ -517,7 +517,7 @@ func (t *instance) parse(cwd string, p Params, line string, environ map[string]s
 // exited. inList: of a list, which shows the next prompt.
 func (t *instance) run(ctx context.Context, h sdk.Host, a term.Args, p Params, line string,
 	environ map[string]string, inList bool) (started bool, code int, err error) {
-	bufnr, cwd, _ := t.get()
+	_, cwd, _ := t.get()
 	// done: what did not start, and the prompt after it (not in a list).
 	done := func(code int) (bool, int, error) {
 		if inList {
@@ -534,83 +534,139 @@ func (t *instance) run(ctx context.Context, h sdk.Host, a term.Args, p Params, l
 	}
 	cl := stages[0]
 	cmd, args := cl.args[0], cl.args[1:]
-	switch {
-	case cmd == "time":
+	if cmd == "time" {
 		t.mu.Lock()
 		t.startTime = time.Now()
 		t.mu.Unlock()
-		// The rest of the line as it is (its quotes and redirections), when
-		// it starts with time.
-		rest := strings.Join(args, " ")
-		if l := strings.TrimLeft(line, " \t"); len(l) > 4 && strings.HasPrefix(l, "time") &&
-			(l[4] == ' ' || l[4] == '\t') {
-			rest = l[5:]
-		}
-		return t.run(ctx, h, a, p, rest, environ, inList)
-	case len(cl.redirs) > 0 && (cmd == "cd" || t.builtins()[cmd] != nil):
-		printError(ctx, h, "the redirections of "+cmd+" are not supported")
+		return t.run(ctx, h, a, p, timedLine(line, args), environ, inList)
+	}
+	if msg := t.checkStages(stages); msg != "" {
+		printError(ctx, h, msg)
 		return done(1)
-	case len(stages) > 1:
-		for _, c := range stages {
-			if len(c.args) == 0 {
-				// Assignments or redirections alone.
-				printError(ctx, h, errEmptyStage.Error())
-				return done(1)
-			}
-			if name := c.args[0]; name == "cd" || name == "time" || t.builtins()[name] != nil {
-				printError(ctx, h, name+" cannot be in a pipe")
-				return done(1)
-			}
+	}
+	if ok, started, code, err := t.runInShell(ctx, h, a, p, line, cl.args, inList, done); ok {
+		return started, code, err
+	}
+	paths, code, err := findCommands(ctx, h, stages)
+	if err != nil || code != 0 {
+		if err != nil {
+			return false, 0, err
 		}
-		if !pty.CanPipe() {
-			printError(ctx, h, pty.ErrPipe.Error())
-			return done(1)
+		return done(code)
+	}
+	if code, err := t.start(ctx, h, p, stages, paths, environ); err != nil || code != 0 {
+		if err != nil {
+			return false, 0, err
 		}
-	case cmd == "cd" && inList:
+		return done(code)
+	}
+	return true, 0, nil
+}
+
+// runInShell runs what is no command to start: "cd" in a list, a builtin
+// (cmd, args), or a directory alone (cd there). ok is whether it was one
+// of them; then started, code and err are those of run (done: what did not
+// start).
+func (t *instance) runInShell(ctx context.Context, h sdk.Host, a term.Args, p Params, line string,
+	cl []string, inList bool, done func(int) (bool, int, error)) (ok, started bool, code int, err error) {
+	cmd, args := cl[0], cl[1:]
+	if cmd == "cd" && inList {
 		dir := ""
 		if len(args) > 0 {
 			dir = args[0]
 		}
 		ok, err := t.chdir(ctx, h, dir)
-		return false, status(ok), err
+		return true, false, status(ok), err
 	}
-	if b, ok := t.builtins()[cmd]; ok {
+	if b, found := t.builtins()[cmd]; found {
 		started, skip, err := b(ctx, h, a, p, args)
 		if err != nil || started || skip {
-			return started, 0, err
+			return true, started, 0, err
 		}
-		return done(0)
+		started, code, err := done(0)
+		return true, started, code, err
 	}
 	if dir := t.expandDirectory(ctx, h, line); dir != "" {
 		if inList {
 			ok, err := t.chdir(ctx, h, dir)
-			return false, status(ok), err
+			return true, false, status(ok), err
 		}
-		return false, 0, t.cd(ctx, h, p, dir)
+		return true, false, 0, t.cd(ctx, h, p, dir)
 	}
-	// All the commands found, before a file of a redirection is made.
-	paths := make([]string, len(stages))
+	return false, false, 0, nil
+}
+
+// timedLine is the command line after "time" (args, its words): the rest of
+// the line as it is (its quotes and redirections), when it starts with
+// time.
+func timedLine(line string, args []string) string {
+	if l := strings.TrimLeft(line, " \t"); len(l) > 4 && strings.HasPrefix(l, "time") &&
+		(l[4] == ' ' || l[4] == '\t') {
+		return l[5:]
+	}
+	return strings.Join(args, " ")
+}
+
+// checkStages is what is wrong with the commands of a pipe or of a
+// builtin, as their error message ("": nothing).
+func (t *instance) checkStages(stages []parsed) string {
+	cmd := stages[0].args[0]
+	if len(stages[0].redirs) > 0 && (cmd == "cd" || t.builtins()[cmd] != nil) {
+		return "the redirections of " + cmd + " are not supported"
+	}
+	if len(stages) == 1 {
+		return ""
+	}
+	for _, c := range stages {
+		if len(c.args) == 0 {
+			// Assignments or redirections alone.
+			return errEmptyStage.Error()
+		}
+		if name := c.args[0]; name == "cd" || name == "time" || t.builtins()[name] != nil {
+			return name + " cannot be in a pipe"
+		}
+	}
+	if !pty.CanPipe() {
+		return pty.ErrPipe.Error()
+	}
+	return ""
+}
+
+// findCommands is the paths of the commands of the stages, all found
+// before a file of a redirection is made. code: one is not found (127),
+// or redirections cannot be made (1), said already.
+func findCommands(ctx context.Context, h sdk.Host, stages []parsed) (paths []string, code int, err error) {
+	paths = make([]string, len(stages))
 	for i, c := range stages {
 		v, err := h.Call(ctx, "exepath", c.args[0])
 		if err != nil {
-			return false, 0, err
+			return nil, 0, err
 		}
 		paths[i], _ = v.(string)
 		if paths[i] == "" {
 			printError(ctx, h, c.args[0]+" is not an executable file.")
-			return done(127)
+			return nil, 127, nil
 		}
 		if len(c.redirs) > 0 && !pty.CanRedirect() {
 			printError(ctx, h, pty.ErrRedirect.Error())
-			return done(1)
+			return nil, 1, nil
 		}
 	}
+	return paths, 0, nil
+}
+
+// start starts the pipeline of the stages (paths: their commands), whose
+// output goes to the buffer after its last line. code: it did not start
+// (said already).
+func (t *instance) start(ctx context.Context, h sdk.Host, p Params, stages []parsed, paths []string,
+	environ map[string]string) (code int, err error) {
+	bufnr, cwd, _ := t.get()
 	ps := make([]pty.Stage, len(stages))
 	for i, c := range stages {
 		files, closeFiles, err := openRedirections(c.redirs)
 		if err != nil {
 			printError(ctx, h, err.Error())
-			return done(1)
+			return 1, nil
 		}
 		// The command has them now (or did not start).
 		defer closeFiles()
@@ -624,12 +680,12 @@ func (t *instance) run(ctx context.Context, h sdk.Host, a term.Args, p Params, l
 	j, err := pty.StartPipeline(ps, pty.Options{Dir: cwd, Cols: cols})
 	if err != nil {
 		printError(ctx, h, err.Error())
-		return done(127)
+		return 127, nil
 	}
 	v, err := h.Call(ctx, "getbufinfo", bufnr)
 	if err != nil {
 		j.Close()
-		return false, 0, err
+		return 0, err
 	}
 	var info []struct {
 		Linecount int `json:"linecount"`
@@ -648,7 +704,7 @@ func (t *instance) run(ctx context.Context, h sdk.Host, a term.Args, p Params, l
 		log.Printf("goda-term: %v", err)
 	}
 	go t.output(h, p, j, bufnr, promptLine)
-	return true, 0, nil
+	return 0, nil
 }
 
 // status is the exit status of what succeeded or not.
@@ -867,185 +923,207 @@ func str(p term.Params, key string) string {
 }
 
 func (t *instance) Actions() map[string]term.Action {
-	// onPrompt: in the UI's buffer, with a prompt pattern.
-	onPrompt := func(f func(context.Context, sdk.Host, term.Args, Params, term.Params) error) term.Action {
-		return func(ctx context.Context, h sdk.Host, a term.Args, ap term.Params) error {
-			p, err := params(a)
-			if err != nil {
-				return err
-			}
-			if ok, err := t.current(ctx, h); err != nil || !ok || p.PromptPattern == "" {
-				return err
-			}
-			return f(ctx, h, a, p, ap)
-		}
-	}
-	inBuffer := func(f func(context.Context, sdk.Host, term.Args, Params, term.Params) error) term.Action {
-		return func(ctx context.Context, h sdk.Host, a term.Args, ap term.Params) error {
-			p, err := params(a)
-			if err != nil {
-				return err
-			}
-			if ok, err := t.current(ctx, h); err != nil || !ok {
-				return err
-			}
-			return f(ctx, h, a, p, ap)
-		}
-	}
-	anywhere := func(f func(context.Context, sdk.Host, term.Args, Params, term.Params) error) term.Action {
-		return func(ctx context.Context, h sdk.Host, a term.Args, ap term.Params) error {
-			p, err := params(a)
-			if err != nil {
-				return err
-			}
-			return f(ctx, h, a, p, ap)
-		}
-	}
-	search := func(flags string) term.Action {
-		return onPrompt(func(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ term.Params) error {
-			_, err := h.Call(ctx, "goda_term#ui#_search_prompt", p.PromptPattern, flags)
-			return err
-		})
-	}
 	return map[string]term.Action{
-		// cd {directory}: the shell goes there.
-		"cd": inBuffer(func(ctx context.Context, h sdk.Host, _ term.Args, p Params, ap term.Params) error {
-			dir := str(ap, "directory")
-			if err := t.newCdPrompt(ctx, h, p, dir); err != nil {
-				return err
-			}
-			return t.cd(ctx, h, p, dir)
-		}),
-		// executeLine: the command line of the cursor (a directory under
-		// it: cd there).
-		"executeLine": onPrompt(func(ctx context.Context, h sdk.Host, a term.Args, p Params, _ term.Params) error {
-			v, err := h.Call(ctx, "goda_term#ui#shell#_line_info", p.PromptPattern, t.prompt(ctx, h))
-			if err != nil {
-				return err
-			}
-			var info struct {
-				CommandLine string `json:"commandLine"`
-				Cfile       string `json:"cfile"`
-				NotLast     bool   `json:"notLast"`
-			}
-			if err := sdk.Decode(v, &info); err != nil {
-				return err
-			}
-			line := info.CommandLine
-			if line == "" {
-				line = t.expandDirectory(ctx, h, info.Cfile)
-			}
-			// A quote not closed, or a backslash at the end: it goes on in
-			// the next line, as in a shell.
-			if bufnr, _, job := t.get(); job == nil && !info.NotLast && incomplete(line) {
-				_, err := h.Call(ctx, "goda_term#ui#shell#_continue", bufnr)
-				return err
-			}
-			if info.NotLast || line == "" {
-				// A command line of the history.
-				if err := t.newCommandLine(ctx, h, p, line); err != nil {
-					return err
-				}
-			}
-			_, err = t.execute(ctx, h, a, p, line)
-			return err
-		}),
-		// insert {str}: typed in the command running, or the command line.
-		"insert": anywhere(func(ctx context.Context, h sdk.Host, _ term.Args, p Params, ap term.Params) error {
-			if _, _, job := t.get(); job != nil {
-				_, err := job.Write([]byte(str(ap, "str")))
-				return err
-			}
-			return t.newCommandLine(ctx, h, p, str(ap, "str"))
-		}),
-		"nextPrompt": search("Wn"),
-		// pastePrompt: the command line of the cursor, in a new prompt.
-		"pastePrompt": onPrompt(func(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ term.Params) error {
-			line, err := t.commandLine(ctx, h, p)
-			if err != nil {
-				return err
-			}
-			return t.newCommandLine(ctx, h, p, line)
-		}),
-		"previousPrompt": search("bWn"),
-		// pushBufferStack: the command line put aside for the next prompt.
-		"pushBufferStack": onPrompt(func(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ term.Params) error {
-			line, err := t.commandLine(ctx, h, p)
-			if err != nil || line == "" {
-				return err
-			}
-			t.mu.Lock()
-			stack := append(t.stack, line)
-			t.stack = nil
-			t.mu.Unlock()
-			err = t.newCommandLine(ctx, h, p, "")
-			t.mu.Lock()
-			t.stack = stack
-			t.mu.Unlock()
-			return err
-		}),
-		// redraw: the prompt again.
-		// The command line being typed is highlighted (the buffer notifies
-		// it as it changes: lines from lnum, the first from byte col, at
-		// changedtick, and $PATH).
-		"highlightCommandLine": anywhere(func(ctx context.Context, h sdk.Host, _ term.Args, p Params, ap term.Params) error {
-			var req struct {
-				Bufnr       int      `json:"bufnr"`
-				Changedtick int      `json:"changedtick"`
-				Lnum        int      `json:"lnum"`
-				Col         int      `json:"col"`
-				Lines       []string `json:"lines"`
-				Path        string   `json:"path"`
-			}
-			if err := sdk.Decode(map[string]any(ap), &req); err != nil {
-				return err
-			}
-			bufnr, cwd, job := t.get()
-			if req.Bufnr != bufnr || job != nil {
-				return nil
-			}
-			home, _ := os.UserHomeDir()
-			env := hlEnv{cwd: cwd, home: home, path: req.Path, aliases: p.Aliases,
-				builtins: map[string]bool{}}
-			for name := range t.builtins() {
-				env.builtins[name] = true
-			}
-			spans := commandLineSpans(req.Lines, req.Lnum, req.Col, env, p.CommandLineHighlights)
-			_, err := h.Call(ctx, "goda_term#ui#shell#_highlight_command_line", bufnr, req.Changedtick, req.Lnum, spans)
-			return err
-		}),
-		"redraw": inBuffer(func(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ term.Params) error {
-			bufnr, _, _ := t.get()
-			v, err := h.Call(ctx, "getbufoneline", bufnr, "$")
-			if last, _ := v.(string); err == nil && last == p.Prompt+" " {
-				return t.newCommandLine(ctx, h, p, "")
-			}
-			return err
-		}),
-		// send {str}: executed (noSaveHistory: not written in the
-		// history).
-		"send": anywhere(func(ctx context.Context, h sdk.Host, a term.Args, p Params, ap term.Params) error {
-			p.noSaveHistory, _ = ap["noSaveHistory"].(bool)
-			if _, _, job := t.get(); job == nil {
-				if err := t.newCommandLine(ctx, h, p, str(ap, "str")); err != nil {
-					return err
-				}
-			}
-			_, err := t.execute(ctx, h, a, p, str(ap, "str"))
-			return err
-		}),
-		// setCommandLine {str}: the command line of a new prompt.
-		"setCommandLine": anywhere(func(ctx context.Context, h sdk.Host, _ term.Args, p Params, ap term.Params) error {
-			return t.newCommandLine(ctx, h, p, str(ap, "str"))
-		}),
-		// terminate: the command running ends (or a new prompt).
-		"terminate": inBuffer(func(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ term.Params) error {
-			if _, _, job := t.get(); job != nil {
-				return job.Close()
-			}
-			return t.newCommandLine(ctx, h, p, "")
-		}),
+		"cd":                   t.inBuffer(t.actCd),
+		"executeLine":          t.onPrompt(t.actExecuteLine),
+		"insert":               anywhere(t.actInsert),
+		"nextPrompt":           t.search("Wn"),
+		"pastePrompt":          t.onPrompt(t.actPastePrompt),
+		"previousPrompt":       t.search("bWn"),
+		"pushBufferStack":      t.onPrompt(t.actPushBufferStack),
+		"highlightCommandLine": anywhere(t.actHighlightCommandLine),
+		"redraw":               t.inBuffer(t.actRedraw),
+		"send":                 anywhere(t.actSend),
+		"setCommandLine":       anywhere(t.actSetCommandLine),
+		"terminate":            t.inBuffer(t.actTerminate),
 	}
+}
+
+// shellAction is an action of the UI, with its params.
+type shellAction func(ctx context.Context, h sdk.Host, a term.Args, p Params, ap term.Params) error
+
+// anywhere is the action f, wherever it is run.
+func anywhere(f shellAction) term.Action {
+	return func(ctx context.Context, h sdk.Host, a term.Args, ap term.Params) error {
+		p, err := params(a)
+		if err != nil {
+			return err
+		}
+		return f(ctx, h, a, p, ap)
+	}
+}
+
+// inBuffer is the action f, in the UI's buffer only.
+func (t *instance) inBuffer(f shellAction) term.Action {
+	return anywhere(func(ctx context.Context, h sdk.Host, a term.Args, p Params, ap term.Params) error {
+		if ok, err := t.current(ctx, h); err != nil || !ok {
+			return err
+		}
+		return f(ctx, h, a, p, ap)
+	})
+}
+
+// onPrompt is the action f, in the UI's buffer, with a prompt pattern.
+func (t *instance) onPrompt(f shellAction) term.Action {
+	return anywhere(func(ctx context.Context, h sdk.Host, a term.Args, p Params, ap term.Params) error {
+		if ok, err := t.current(ctx, h); err != nil || !ok || p.PromptPattern == "" {
+			return err
+		}
+		return f(ctx, h, a, p, ap)
+	})
+}
+
+// search is the action that goes to the prompt the search flags of Vim
+// find.
+func (t *instance) search(flags string) term.Action {
+	return t.onPrompt(func(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ term.Params) error {
+		_, err := h.Call(ctx, "goda_term#ui#_search_prompt", p.PromptPattern, flags)
+		return err
+	})
+}
+
+// cd {directory}: the shell goes there.
+func (t *instance) actCd(ctx context.Context, h sdk.Host, _ term.Args, p Params, ap term.Params) error {
+	dir := str(ap, "directory")
+	if err := t.newCdPrompt(ctx, h, p, dir); err != nil {
+		return err
+	}
+	return t.cd(ctx, h, p, dir)
+}
+
+// executeLine: the command line of the cursor (a directory under it: cd
+// there).
+func (t *instance) actExecuteLine(ctx context.Context, h sdk.Host, a term.Args, p Params, _ term.Params) error {
+	v, err := h.Call(ctx, "goda_term#ui#shell#_line_info", p.PromptPattern, t.prompt(ctx, h))
+	if err != nil {
+		return err
+	}
+	var info struct {
+		CommandLine string `json:"commandLine"`
+		Cfile       string `json:"cfile"`
+		NotLast     bool   `json:"notLast"`
+	}
+	if err := sdk.Decode(v, &info); err != nil {
+		return err
+	}
+	line := info.CommandLine
+	if line == "" {
+		line = t.expandDirectory(ctx, h, info.Cfile)
+	}
+	// A quote not closed, or a backslash at the end: it goes on in
+	// the next line, as in a shell.
+	if bufnr, _, job := t.get(); job == nil && !info.NotLast && incomplete(line) {
+		_, err := h.Call(ctx, "goda_term#ui#shell#_continue", bufnr)
+		return err
+	}
+	if info.NotLast || line == "" {
+		// A command line of the history.
+		if err := t.newCommandLine(ctx, h, p, line); err != nil {
+			return err
+		}
+	}
+	_, err = t.execute(ctx, h, a, p, line)
+	return err
+}
+
+// insert {str}: typed in the command running, or the command line.
+func (t *instance) actInsert(ctx context.Context, h sdk.Host, _ term.Args, p Params, ap term.Params) error {
+	if _, _, job := t.get(); job != nil {
+		_, err := job.Write([]byte(str(ap, "str")))
+		return err
+	}
+	return t.newCommandLine(ctx, h, p, str(ap, "str"))
+}
+
+// pastePrompt: the command line of the cursor, in a new prompt.
+func (t *instance) actPastePrompt(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ term.Params) error {
+	line, err := t.commandLine(ctx, h, p)
+	if err != nil {
+		return err
+	}
+	return t.newCommandLine(ctx, h, p, line)
+}
+
+// pushBufferStack: the command line put aside for the next prompt.
+func (t *instance) actPushBufferStack(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ term.Params) error {
+	line, err := t.commandLine(ctx, h, p)
+	if err != nil || line == "" {
+		return err
+	}
+	t.mu.Lock()
+	stack := append(t.stack, line)
+	t.stack = nil
+	t.mu.Unlock()
+	err = t.newCommandLine(ctx, h, p, "")
+	t.mu.Lock()
+	t.stack = stack
+	t.mu.Unlock()
+	return err
+}
+
+// highlightCommandLine: the command line being typed is highlighted (the
+// buffer notifies it as it changes: lines from lnum, the first from byte
+// col, at changedtick, and $PATH).
+func (t *instance) actHighlightCommandLine(ctx context.Context, h sdk.Host, _ term.Args, p Params, ap term.Params) error {
+	var req struct {
+		Bufnr       int      `json:"bufnr"`
+		Changedtick int      `json:"changedtick"`
+		Lnum        int      `json:"lnum"`
+		Col         int      `json:"col"`
+		Lines       []string `json:"lines"`
+		Path        string   `json:"path"`
+	}
+	if err := sdk.Decode(map[string]any(ap), &req); err != nil {
+		return err
+	}
+	bufnr, cwd, job := t.get()
+	if req.Bufnr != bufnr || job != nil {
+		return nil
+	}
+	home, _ := os.UserHomeDir()
+	env := hlEnv{cwd: cwd, home: home, path: req.Path, aliases: p.Aliases,
+		builtins: map[string]bool{}}
+	for name := range t.builtins() {
+		env.builtins[name] = true
+	}
+	spans := commandLineSpans(req.Lines, req.Lnum, req.Col, env, p.CommandLineHighlights)
+	_, err := h.Call(ctx, "goda_term#ui#shell#_highlight_command_line", bufnr, req.Changedtick, req.Lnum, spans)
+	return err
+}
+
+// redraw: the prompt again.
+func (t *instance) actRedraw(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ term.Params) error {
+	bufnr, _, _ := t.get()
+	v, err := h.Call(ctx, "getbufoneline", bufnr, "$")
+	if last, _ := v.(string); err == nil && last == p.Prompt+" " {
+		return t.newCommandLine(ctx, h, p, "")
+	}
+	return err
+}
+
+// send {str}: executed (noSaveHistory: not written in the history).
+func (t *instance) actSend(ctx context.Context, h sdk.Host, a term.Args, p Params, ap term.Params) error {
+	p.noSaveHistory, _ = ap["noSaveHistory"].(bool)
+	if _, _, job := t.get(); job == nil {
+		if err := t.newCommandLine(ctx, h, p, str(ap, "str")); err != nil {
+			return err
+		}
+	}
+	_, err := t.execute(ctx, h, a, p, str(ap, "str"))
+	return err
+}
+
+// setCommandLine {str}: the command line of a new prompt.
+func (t *instance) actSetCommandLine(ctx context.Context, h sdk.Host, _ term.Args, p Params, ap term.Params) error {
+	return t.newCommandLine(ctx, h, p, str(ap, "str"))
+}
+
+// terminate: the command running ends (or a new prompt).
+func (t *instance) actTerminate(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ term.Params) error {
+	if _, _, job := t.get(); job != nil {
+		return job.Close()
+	}
+	return t.newCommandLine(ctx, h, p, "")
 }
 
 // commandEnv is the environment of a command: environ, its assignments,
