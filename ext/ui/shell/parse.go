@@ -147,92 +147,163 @@ func splitList(input string) ([]listItem, error) {
 // the command goes on, and an empty line is nothing.  A comment ("#" at
 // the start of a word) is not in the commands.
 func scanList(input string) (items []listItem, open bool, err error) {
-	op := ""
-	start := 0
-	const (
-		normal = iota
-		inDouble
-		inSingle
-	)
-	st, esc := normal, false
-	// pipe: the last of the line out of quotes is a "|".
-	pipe := false
-	for i := 0; i < len(input); i++ {
-		c := input[i]
-		comment := st == normal && !esc && c == '#' && (i == 0 || strings.IndexByte(" \t\n;&|", input[i-1]) >= 0)
-		if st == normal && !esc && !comment && c != ' ' && c != '\t' && c != '\n' {
-			pipe = c == '|' && !(i+1 < len(input) && input[i+1] == '|')
+	l := listScanner{input: input}
+	var q listQuote
+	for i := 0; i < len(l.input); i++ {
+		c := l.input[i]
+		if !q.out(c) {
+			continue
 		}
-		switch {
-		case esc:
-			esc = false
-		case st == inDouble:
-			switch c {
-			case '\\':
-				esc = true
-			case '"':
-				st = normal
-			}
-		case st == inSingle:
-			if c == '\'' {
-				st = normal
-			}
-		case c == '\\':
-			esc = true
-		case c == '"':
-			st = inDouble
-		case c == '\'':
-			st = inSingle
-		case comment:
-			// A comment: out of the line.
-			end := strings.IndexByte(input[i:], '\n')
-			if end < 0 {
-				end = len(input) - i
-			}
-			input = input[:i] + input[i+end:]
+		if l.comment(i) {
+			// Out of the line.
+			l.cutComment(i)
 			i--
+			continue
+		}
+		l.notePipe(i)
+		switch {
 		case c == '\n':
-			line := strings.TrimSpace(input[start:i])
-			switch {
-			case pipe:
-				// "a |" goes on with the next line (one command): of one
-				// line for it.
-				input = input[:i] + " " + input[i+1:]
-				pipe = false
-			case line == "":
-				// An empty line, or one after "&&" or "||".
-				start = i + 1
-			default:
-				items = append(items, listItem{line, op})
-				op = ";"
-				start = i + 1
-			}
-		case c == ';' || (c == '&' || c == '|') && i+1 < len(input) && input[i+1] == c:
+			l.newline(i)
+		case c == ';' || (c == '&' || c == '|') && i+1 < len(l.input) && l.input[i+1] == c:
 			// ("&" and "|" alone are words.)
-			n := 1
-			if c != ';' {
-				n = 2
+			n, err := l.operator(i)
+			if err != nil {
+				return l.items, false, err
 			}
-			line := strings.TrimSpace(input[start:i])
-			if line == "" {
-				return items, false, fmt.Errorf("%w %q", errEmptyCommand, input[i:i+n])
-			}
-			items = append(items, listItem{line, op})
-			op = input[i : i+n]
 			i += n - 1
-			start = i + 1
 		}
 	}
-	line := strings.TrimSpace(input[start:])
-	switch {
-	case st != normal:
-		return items, false, errUnclosedQuote
-	case line != "":
-		items = append(items, listItem{line, op})
-	case op == "&&" || op == "||":
-		return items, true, nil
+	if q.st != listNormal {
+		return l.items, false, errUnclosedQuote
 	}
-	return items, false, nil
+	return l.end()
+}
+
+// listQuote is where scanList is in the quotes: a backslash escapes the
+// next byte, but in single quotes.
+type listQuote struct {
+	st  int
+	esc bool
+}
+
+const (
+	listNormal = iota
+	listDouble
+	listSingle
+)
+
+// out moves q past c: whether c is out of quotes and not escaped (a quote
+// or a backslash that starts there too).
+func (q *listQuote) out(c byte) bool {
+	switch {
+	case q.esc:
+		q.esc = false
+	case q.st == listDouble:
+		switch c {
+		case '\\':
+			q.esc = true
+		case '"':
+			q.st = listNormal
+		}
+	case q.st == listSingle:
+		if c == '\'' {
+			q.st = listNormal
+		}
+	default:
+		switch c {
+		case '\\':
+			q.esc = true
+		case '"':
+			q.st = listDouble
+		case '\'':
+			q.st = listSingle
+		}
+		return true
+	}
+	return false
+}
+
+// listScanner is the scan of scanList: the commands found, and where the
+// one being read starts. input loses its comments, and the new lines of
+// pipes, as it is read.
+type listScanner struct {
+	input string
+	items []listItem
+	// op: the operator before the command being read.
+	op    string
+	start int
+	// pipe: the last of the line out of quotes is a "|".
+	pipe bool
+}
+
+// comment is whether a "#" at i (out of quotes) starts a comment: at the
+// start of a word.
+func (l *listScanner) comment(i int) bool {
+	return l.input[i] == '#' && (i == 0 || strings.IndexByte(" \t\n;&|", l.input[i-1]) >= 0)
+}
+
+// cutComment takes the comment at i out of input, to the end of its line.
+func (l *listScanner) cutComment(i int) {
+	end := strings.IndexByte(l.input[i:], '\n')
+	if end < 0 {
+		end = len(l.input) - i
+	}
+	l.input = l.input[:i] + l.input[i+end:]
+}
+
+// notePipe remembers whether the byte at i, out of quotes, is a "|" alone
+// (not of "||"), unless it is a blank.
+func (l *listScanner) notePipe(i int) {
+	if c := l.input[i]; c != ' ' && c != '\t' && c != '\n' {
+		l.pipe = c == '|' && !(i+1 < len(l.input) && l.input[i+1] == '|')
+	}
+}
+
+// newline ends the command of the line at i, as a ";". After a "|", the
+// line goes on (one command): the new line is a space. An empty line, or
+// one after "&&" or "||", is nothing.
+func (l *listScanner) newline(i int) {
+	line := strings.TrimSpace(l.input[l.start:i])
+	switch {
+	case l.pipe:
+		l.input = l.input[:i] + " " + l.input[i+1:]
+		l.pipe = false
+	case line == "":
+		l.start = i + 1
+	default:
+		l.items = append(l.items, listItem{line, l.op})
+		l.op = ";"
+		l.start = i + 1
+	}
+}
+
+// operator ends the command before the operator at i (";", "&&" or "||"),
+// of n bytes.
+func (l *listScanner) operator(i int) (n int, err error) {
+	n = 1
+	if l.input[i] != ';' {
+		n = 2
+	}
+	line := strings.TrimSpace(l.input[l.start:i])
+	if line == "" {
+		return n, fmt.Errorf("%w %q", errEmptyCommand, l.input[i:i+n])
+	}
+	l.items = append(l.items, listItem{line, l.op})
+	l.op = l.input[i : i+n]
+	l.start = i + n
+	return n, nil
+}
+
+// end takes the last command; open: there is none after "&&" or "||".
+func (l *listScanner) end() ([]listItem, bool, error) {
+	line := strings.TrimSpace(l.input[l.start:])
+	switch {
+	case line != "":
+		l.items = append(l.items, listItem{line, l.op})
+	case l.op == "&&" || l.op == "||":
+		return l.items, true, nil
+	}
+	return l.items, false, nil
 }
 
 func parseTokens(input string) ([]token, error) {
@@ -243,149 +314,188 @@ func parseTokens(input string) ([]token, error) {
 // scanTokens is the tokens of input, and whether it ends with a backslash
 // (which is kept then).
 func scanTokens(input string) (result []token, trailing bool, err error) {
-	type state int
-	const (
-		normal state = iota
-		inDouble
-		inSingle
-		escNormal
-		escDouble
-		escSingle
-	)
-	var segs []segment
-	var buf strings.Builder
-	inToken, force := false, false
-	quote := quoteNone
-	st := normal
-	flush := func() {
-		if buf.Len() > 0 || force {
-			segs = append(segs, segment{buf.String(), quote})
-			buf.Reset()
-			force = false
-		}
-	}
-	push := func() {
-		flush()
-		var text strings.Builder
-		for _, s := range segs {
-			text.WriteString(s.text)
-		}
-		result = append(result, token{text: text.String(), segments: segs})
-		segs, quote, inToken, force = nil, quoteNone, false, false
-		buf.Reset()
-	}
+	t := tokenScanner{input: input}
 	var size int
 	for i := 0; i < len(input); i += size {
 		var c rune
 		c, size = utf8.DecodeRuneInString(input[i:])
-		switch st {
-		case normal:
-			switch c {
-			case '|':
-				if inToken {
-					push()
-				}
-				result = append(result, token{text: "|", op: "|"})
-			case '<', '>':
-				// A word of one digit just before: the descriptor.
-				start := i
-				if inToken && len(segs) == 0 && !force && quote == quoteNone && buf.Len() == 1 &&
-					'0' <= buf.String()[0] && buf.String()[0] <= '9' {
-					start = i - 1
-					buf.Reset()
-					inToken = false
-				} else if inToken {
-					push()
-				}
-				r, n, err := redirectAt(input, start)
-				if err != nil {
-					return nil, false, err
-				}
-				result = append(result, token{text: input[start : start+n], op: r.op, redir: r})
-				size = start + n - i
-			case '"', '\'':
-				flush()
-				quote, force, inToken = quoteDouble, true, true
-				st = inDouble
-				if c == '\'' {
-					quote, st = quoteSingle, inSingle
-				}
-			case '\\':
-				quote, st, inToken = quoteNone, escNormal, true
-			case ' ', '\t':
-				if inToken {
-					push()
-				}
-			case '\n':
-				return nil, false, errSeveralLines
-			default:
-				if quote != quoteNone {
-					flush()
-					quote = quoteNone
-				}
-				buf.WriteRune(c)
-				inToken = true
+		switch t.st {
+		case tokNormal:
+			if size, err = t.normal(i, c, size); err != nil {
+				return nil, false, err
 			}
-		case inDouble:
-			switch c {
-			case '"':
-				flush()
-				quote, st = quoteNone, normal
-			case '\\':
-				st = escDouble
-			default:
-				buf.WriteRune(c)
-			}
-		case inSingle:
-			switch c {
-			case '\'':
-				flush()
-				quote, st = quoteNone, normal
-			case '\\':
-				st = escSingle
-			default:
-				buf.WriteRune(c)
-			}
-		case escNormal:
-			switch c {
-			case '\n':
-			case 't':
-				buf.WriteByte('\t')
-			default:
-				buf.WriteRune(c)
-			}
-			st = normal
-		case escDouble:
-			switch c {
-			case 'n':
-				buf.WriteByte('\n')
-			case 'r':
-				buf.WriteByte('\r')
-			case 't':
-				buf.WriteByte('\t')
-			default:
-				buf.WriteRune(c)
-			}
-			st = inDouble
-		case escSingle:
-			if c != '\'' {
-				buf.WriteByte('\\')
-			}
-			buf.WriteRune(c)
-			st = inSingle
+		case tokDouble, tokSingle:
+			t.quoted(c)
+		default:
+			t.escaped(c)
 		}
 	}
-	switch st {
-	case inDouble, inSingle, escDouble, escSingle:
+	switch t.st {
+	case tokDouble, tokSingle, tokEscDouble, tokEscSingle:
 		return nil, false, errUnclosedQuote
-	case escNormal:
-		buf.WriteByte('\\')
+	case tokEscNormal:
+		t.buf.WriteByte('\\')
 		trailing = true
 	}
-	if inToken {
-		push()
+	if t.inToken {
+		t.push()
 	}
-	return result, trailing, nil
+	return t.result, trailing, nil
+}
+
+// The states of scanTokens: out of quotes, in quotes, and after a
+// backslash in each.
+const (
+	tokNormal = iota
+	tokDouble
+	tokSingle
+	tokEscNormal
+	tokEscDouble
+	tokEscSingle
+)
+
+// tokenScanner is the scan of scanTokens: the tokens found, and the
+// segments of the one being read.
+type tokenScanner struct {
+	input  string
+	result []token
+	st     int
+	segs   []segment
+	buf    strings.Builder
+	// inToken: a token is being read; force: its segment is kept even
+	// empty (quotes).
+	inToken, force bool
+	quote          quoteKind
+}
+
+// flush ends the segment being read.
+func (t *tokenScanner) flush() {
+	if t.buf.Len() > 0 || t.force {
+		t.segs = append(t.segs, segment{t.buf.String(), t.quote})
+		t.buf.Reset()
+		t.force = false
+	}
+}
+
+// push ends the token being read.
+func (t *tokenScanner) push() {
+	t.flush()
+	var text strings.Builder
+	for _, s := range t.segs {
+		text.WriteString(s.text)
+	}
+	t.result = append(t.result, token{text: text.String(), segments: t.segs})
+	t.segs, t.quote, t.inToken, t.force = nil, quoteNone, false, false
+	t.buf.Reset()
+}
+
+// normal reads c, of size bytes, at i out of quotes: n is the length read
+// (that of a redirection for "<" and ">").
+func (t *tokenScanner) normal(i int, c rune, size int) (n int, err error) {
+	switch c {
+	case '|':
+		if t.inToken {
+			t.push()
+		}
+		t.result = append(t.result, token{text: "|", op: "|"})
+	case '<', '>':
+		return t.redirect(i)
+	case '"', '\'':
+		t.flush()
+		t.quote, t.force, t.inToken = quoteDouble, true, true
+		t.st = tokDouble
+		if c == '\'' {
+			t.quote, t.st = quoteSingle, tokSingle
+		}
+	case '\\':
+		t.quote, t.st, t.inToken = quoteNone, tokEscNormal, true
+	case ' ', '\t':
+		if t.inToken {
+			t.push()
+		}
+	case '\n':
+		return size, errSeveralLines
+	default:
+		if t.quote != quoteNone {
+			t.flush()
+			t.quote = quoteNone
+		}
+		t.buf.WriteRune(c)
+		t.inToken = true
+	}
+	return size, nil
+}
+
+// redirect reads the redirection at i, with a word of one digit just
+// before it as its descriptor: n is its length from i.
+func (t *tokenScanner) redirect(i int) (n int, err error) {
+	start := i
+	if t.inToken && len(t.segs) == 0 && !t.force && t.quote == quoteNone && t.buf.Len() == 1 &&
+		'0' <= t.buf.String()[0] && t.buf.String()[0] <= '9' {
+		start = i - 1
+		t.buf.Reset()
+		t.inToken = false
+	} else if t.inToken {
+		t.push()
+	}
+	r, m, err := redirectAt(t.input, start)
+	if err != nil {
+		return 0, err
+	}
+	t.result = append(t.result, token{text: t.input[start : start+m], op: r.op, redir: r})
+	return start + m - i, nil
+}
+
+// quoted reads c in quotes.
+func (t *tokenScanner) quoted(c rune) {
+	end, esc := '"', tokEscDouble
+	if t.st == tokSingle {
+		end, esc = '\'', tokEscSingle
+	}
+	switch c {
+	case end:
+		t.flush()
+		t.quote, t.st = quoteNone, tokNormal
+	case '\\':
+		t.st = esc
+	default:
+		t.buf.WriteRune(c)
+	}
+}
+
+// escaped reads c after a backslash: out of quotes, "\t" is a tab and a
+// new line is nothing; in double quotes, "\n", "\r" and "\t" are those
+// characters; in single quotes, the backslash stays but before a quote.
+func (t *tokenScanner) escaped(c rune) {
+	switch t.st {
+	case tokEscNormal:
+		switch c {
+		case '\n':
+		case 't':
+			t.buf.WriteByte('\t')
+		default:
+			t.buf.WriteRune(c)
+		}
+		t.st = tokNormal
+	case tokEscDouble:
+		switch c {
+		case 'n':
+			t.buf.WriteByte('\n')
+		case 'r':
+			t.buf.WriteByte('\r')
+		case 't':
+			t.buf.WriteByte('\t')
+		default:
+			t.buf.WriteRune(c)
+		}
+		t.st = tokDouble
+	case tokEscSingle:
+		if c != '\'' {
+			t.buf.WriteByte('\\')
+		}
+		t.buf.WriteRune(c)
+		t.st = tokSingle
+	}
 }
 
 // splitArgs is the words of input, without expansions.
