@@ -331,7 +331,7 @@ func scanTokens(input string) (result []token, trailing bool, err error) {
 		}
 	}
 	switch t.st {
-	case tokDouble, tokSingle, tokEscDouble, tokEscSingle:
+	case tokDouble, tokSingle, tokEscDouble:
 		return nil, false, errUnclosedQuote
 	case tokEscNormal:
 		t.buf.WriteByte('\\')
@@ -344,14 +344,14 @@ func scanTokens(input string) (result []token, trailing bool, err error) {
 }
 
 // The states of scanTokens: out of quotes, in quotes, and after a
-// backslash in each.
+// backslash out of quotes and in double quotes (in single quotes, a
+// backslash is a character, as in a POSIX shell).
 const (
 	tokNormal = iota
 	tokDouble
 	tokSingle
 	tokEscNormal
 	tokEscDouble
-	tokEscSingle
 )
 
 // tokenScanner is the scan of scanTokens: the tokens found, and the
@@ -446,18 +446,19 @@ func (t *tokenScanner) redirect(i int) (n int, err error) {
 	return start + m - i, nil
 }
 
-// quoted reads c in quotes.
+// quoted reads c in quotes: in single quotes, all but the quote is a
+// character.
 func (t *tokenScanner) quoted(c rune) {
-	end, esc := '"', tokEscDouble
+	end := '"'
 	if t.st == tokSingle {
-		end, esc = '\'', tokEscSingle
+		end = '\''
 	}
-	switch c {
-	case end:
+	switch {
+	case c == end:
 		t.flush()
 		t.quote, t.st = quoteNone, tokNormal
-	case '\\':
-		t.st = esc
+	case c == '\\' && t.st == tokDouble:
+		t.st = tokEscDouble
 	default:
 		t.buf.WriteRune(c)
 	}
@@ -465,7 +466,7 @@ func (t *tokenScanner) quoted(c rune) {
 
 // escaped reads c after a backslash: out of quotes, "\t" is a tab and a
 // new line is nothing; in double quotes, "\n", "\r" and "\t" are those
-// characters; in single quotes, the backslash stays but before a quote.
+// characters.
 func (t *tokenScanner) escaped(c rune) {
 	switch t.st {
 	case tokEscNormal:
@@ -489,12 +490,6 @@ func (t *tokenScanner) escaped(c rune) {
 			t.buf.WriteRune(c)
 		}
 		t.st = tokDouble
-	case tokEscSingle:
-		if c != '\'' {
-			t.buf.WriteByte('\\')
-		}
-		t.buf.WriteRune(c)
-		t.st = tokSingle
 	}
 }
 

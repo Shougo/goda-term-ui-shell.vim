@@ -11,26 +11,29 @@ import (
 
 func TestSplitArgs(t *testing.T) {
 	for in, want := range map[string][]string{
-		"ls -la":                                {"ls", "-la"},
-		`echo "Hello World"`:                    {"echo", "Hello World"},
-		"echo 'Hello World'":                    {"echo", "Hello World"},
-		"  ls    -la   ":                        {"ls", "-la"},
-		"":                                      nil,
-		`echo "foo\"bar"`:                       {"echo", `foo"bar`},
-		`echo 'don\'t'`:                         {"echo", "don't"},
-		`echo "foo'bar" 'baz"qux'`:              {"echo", "foo'bar", `baz"qux`},
-		`echo "\\"`:                             {"echo", `\`},
-		`echo "\\\\"`:                           {"echo", `\\`},
-		`echo foo\ bar`:                         {"echo", "foo bar"},
-		`cmd "arg with \"quotes\"" 'single\'s'`: {"cmd", `arg with "quotes"`, "single's"},
-		`echo "" ''`:                            {"echo", "", ""},
+		"ls -la":                   {"ls", "-la"},
+		`echo "Hello World"`:       {"echo", "Hello World"},
+		"echo 'Hello World'":       {"echo", "Hello World"},
+		"  ls    -la   ":           {"ls", "-la"},
+		"":                         nil,
+		`echo "foo\"bar"`:          {"echo", `foo"bar`},
+		`echo 'don'\''t'`:          {"echo", "don't"},
+		`echo 'a\b' 'c\'`:          {"echo", `a\b`, `c\`},
+		`echo "foo'bar" 'baz"qux'`: {"echo", "foo'bar", `baz"qux`},
+		`echo "\\"`:                {"echo", `\`},
+		`echo "\\\\"`:              {"echo", `\\`},
+		`echo foo\ bar`:            {"echo", "foo bar"},
+		`cmd "arg with \"quotes\"" 'single'\''s'`: {"cmd", `arg with "quotes"`, "single's"},
+		`echo "" ''`: {"echo", "", ""},
 	} {
 		got, err := splitArgs(in)
 		if err != nil || len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %q %v, want %q", in, got, err, want)
 		}
 	}
-	for _, in := range []string{`echo "unclosed`, `echo "foo\`, "echo 'unclosed", `echo 'foo\`} {
+	// (In single quotes, a backslash is a character, as in a POSIX shell:
+	// 'a\'b' is 'a\' and b with a quote not closed.)
+	for _, in := range []string{`echo "unclosed`, `echo "foo\`, "echo 'unclosed", `echo 'foo\`, `echo 'a\'b'`} {
 		if _, err := splitArgs(in); err == nil {
 			t.Errorf("%s: no error", in)
 		}
@@ -96,6 +99,9 @@ func TestIncomplete(t *testing.T) {
 		"ls |":                    true,
 		"ls | grep go":            false,
 		"ls '|'":                  false,
+		`echo 'a\'`:               false,
+		`echo 'a\'b'`:             true,
+		`echo 'a\' &&`:            true,
 	} {
 		if got := incomplete(in); got != want {
 			t.Errorf("incomplete(%q) = %v, want %v", in, got, want)
@@ -122,6 +128,7 @@ func TestSplitList(t *testing.T) {
 		"a 2>&1 | b":                 {{"a 2>&1 | b", ""}},
 		"a &&\n  b":                  {{"a", ""}, {"b", "&&"}},
 		"a&&b":                       {{"a", ""}, {"b", "&&"}},
+		`echo 'a\' && ls`:            {{`echo 'a\'`, ""}, {"ls", "&&"}},
 		// Lines pasted: one after another, with their comments.
 		"git fetch x y:y --force\ngit switch y\ngit log --oneline -2    # 9ab9677, then 8cf5599\n": {
 			{"git fetch x y:y --force", ""}, {"git switch y", ";"}, {"git log --oneline -2", ";"}},

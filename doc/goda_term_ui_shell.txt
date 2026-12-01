@@ -30,6 +30,8 @@ The command line is not given to a shell: it is words with quotes and
 backslashes, leading NAME=value assignments, $VAR and ${VAR}, ~ and globs,
 redirections and pipes.  A directory alone ("../", "./sub", "/tmp") is "cd"
 to it.
+In single quotes, a backslash is a character, as in a POSIX shell: a
+quote in a quoted word is written as 'don'\''t'.
 
 The redirections of a command, done left to right as in a shell:
 	< {file}	The input from {file}.
