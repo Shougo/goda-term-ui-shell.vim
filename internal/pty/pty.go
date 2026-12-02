@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"sync/atomic"
 )
 
 // Pty is a command running in a pseudo terminal, or the commands of a
@@ -18,16 +17,14 @@ type Pty struct {
 	// proc is the command (the last of a pipeline), procs all of them.
 	proc  *os.Process
 	procs []*os.Process
-	// reaped: those waited for (Unix), as procs.
-	reaped []atomic.Bool
 	// wait waits for the command: its exit code (-1: killed).
 	wait func() (int, error)
 	// r is what the command writes (stdout and stderr), w its input.
 	r io.ReadCloser
 	w io.WriteCloser
-	// sys is what the system keeps of the terminal (the pseudo console,
-	// the writing end of a pipe).
-	sys any
+	// sysPty is what is kept by system: the commands reaped (Unix), the
+	// pseudo console or pipe (elsewhere).
+	sysPty
 	// terminal: a pseudo terminal (not pipes).
 	terminal bool
 
@@ -66,8 +63,6 @@ type Stage struct {
 	// terminal (nil), where CanRedirect.  StartPipeline does not close them.
 	Stdin, Stdout, Stderr *os.File
 }
-
-func (o Options) redirected() bool { return o.Stdin != nil || o.Stdout != nil || o.Stderr != nil }
 
 // Start runs path (an executable, with its directory) with o.
 func Start(path string, o Options) (*Pty, error) {
@@ -171,37 +166,5 @@ func waitCmd(cmd *exec.Cmd) func() (int, error) {
 			return cmd.ProcessState.ExitCode(), nil
 		}
 		return -1, err
-	}
-}
-
-// startPipes runs the command with pipes: no colors from most commands,
-// and no terminal for those that ask for one.
-func startPipes(p *Pty, path string, o Options) error {
-	cmd := exec.Command(path, o.Args...)
-	cmd.Env, cmd.Dir = o.Env, o.Dir
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	cmd.Stdout, cmd.Stderr = w, w
-	if err := cmd.Start(); err != nil {
-		r.Close()
-		w.Close()
-		return err
-	}
-	p.proc, p.wait = cmd.Process, waitCmd(cmd)
-	p.r, p.w, p.sys = r, in, w
-	return nil
-}
-
-// closePipes: the command is gone, so is the writing end of the output
-// pipe (reading ends then).
-func closePipes(p *Pty) {
-	if f, ok := p.sys.(*os.File); ok {
-		f.Close()
 	}
 }

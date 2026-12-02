@@ -14,6 +14,11 @@ import (
 	"unsafe"
 )
 
+// sysPty: reaped are the commands waited for, as procs.
+type sysPty struct {
+	reaped []atomic.Bool
+}
+
 func start(p *Pty, path string, o Options) error {
 	return startPipeline(p, []Stage{{path, o.Args, o.Env, o.Stdin, o.Stdout, o.Stderr}}, o)
 }
