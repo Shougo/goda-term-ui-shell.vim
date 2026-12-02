@@ -231,11 +231,13 @@ func createInConsole(hpc uintptr, s Stage, dir string, std [3]syscall.Handle) (*
 	// given, or (0) those of the pseudo console.
 	si.Flags = startfUseStdHandles
 	si.StdInput, si.StdOutput, si.StdErr = handles[0], handles[1], handles[2]
-	cmdline := syscall.EscapeArg(s.Path)
+	var cmdline strings.Builder
+	cmdline.WriteString(syscall.EscapeArg(s.Path))
 	for _, a := range s.Args {
-		cmdline += " " + syscall.EscapeArg(a)
+		cmdline.WriteByte(' ')
+		cmdline.WriteString(syscall.EscapeArg(a))
 	}
-	cl, err := syscall.UTF16PtrFromString(cmdline)
+	cl, err := syscall.UTF16PtrFromString(cmdline.String())
 	if err != nil {
 		return nil, err
 	}

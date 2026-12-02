@@ -25,9 +25,9 @@ func readHistory(path string) ([]string, error) {
 func entries(data string) []string {
 	var out []string
 	var cur []string
-	for _, l := range strings.Split(data, "\n") {
-		if strings.HasSuffix(l, "\\") {
-			cur = append(cur, strings.TrimSuffix(l, "\\"))
+	for l := range strings.SplitSeq(data, "\n") {
+		if before, ok := strings.CutSuffix(l, "\\"); ok {
+			cur = append(cur, before)
 			continue
 		}
 		out = append(out, strings.Join(append(cur, l), "\n"))
