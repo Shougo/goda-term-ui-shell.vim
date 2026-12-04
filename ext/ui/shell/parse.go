@@ -562,7 +562,7 @@ func parsePipeline(cwd, input string, getenv func(string) (string, bool)) ([]par
 
 // parseCommand parses the tokens of one command.
 func parseCommand(cwd string, toks []token, getenv func(string) (string, bool)) (parsed, error) {
-	env, n := parseAssignments(toks)
+	env, n := parseAssignments(toks, getenv)
 	lookup := func(name string) (string, bool) {
 		if v, ok := env[name]; ok {
 			return v, true
@@ -596,9 +596,16 @@ func parseCommand(cwd string, toks []token, getenv func(string) (string, bool)) 
 }
 
 // parseAssignments is the NAME=value of the start of toks, and how many
-// tokens they are.
-func parseAssignments(toks []token) (map[string]string, int) {
+// tokens they are. The values are expanded (assignedValue()), with the
+// variables of getenv and of the assignments before.
+func parseAssignments(toks []token, getenv func(string) (string, bool)) (map[string]string, int) {
 	env := map[string]string{}
+	lookup := func(name string) (string, bool) {
+		if v, ok := env[name]; ok {
+			return v, true
+		}
+		return getenv(name)
+	}
 	i := 0
 	for ; i < len(toks); i++ {
 		m := assignment.FindStringSubmatch(toks[i].text)
@@ -608,20 +615,74 @@ func parseAssignments(toks []token) (map[string]string, int) {
 		key, val := m[1], m[2]
 		if val == "" && i+1 < len(toks) && toks[i+1].op == "" {
 			i++
-			val = toks[i].text
-		} else {
+			env[key] = assignedValue(toks[i], 0, lookup)
+			continue
+		}
+		if strings.HasSuffix(val, "\\") && i+1 < len(toks) {
 			for strings.HasSuffix(val, "\\") && i+1 < len(toks) {
 				i++
 				val += " " + toks[i].text
 			}
+			env[key] = unquotedValue(val)
+			continue
 		}
-		env[key] = assignedValue(val)
+		env[key] = assignedValue(toks[i], len(toks[i].text)-len(val), lookup)
 	}
 	return env, i
 }
 
-// assignedValue is the value of NAME=val: in its quotes, with its escapes.
-func assignedValue(val string) string {
+// assignedValue is the value of a NAME=value, the word t without its
+// first skip bytes, as a shell gives it: the variables expanded but in
+// single quotes, and an unquoted "~" (alone or before "/") at its start or
+// after a ":" the home directory (PATH=~/bin:~/go/bin). No globs, no
+// splitting.
+func assignedValue(t token, skip int, lookup func(string) (string, bool)) string {
+	var b strings.Builder
+	for _, s := range t.segments {
+		text := s.text
+		n := min(skip, len(text))
+		text, skip = text[n:], skip-n
+		switch s.quote {
+		case quoteSingle:
+			b.WriteString(text)
+		case quoteDouble:
+			b.WriteString(expandVariables(text, lookup))
+		default:
+			b.WriteString(expandVariables(expandTildes(text, b.Len() == 0, lookup), lookup))
+		}
+	}
+	return b.String()
+}
+
+// expandTildes is text with each "~" at its start (with start) or after a
+// ":", alone or before a "/" or a ":", the home directory.
+func expandTildes(text string, start bool, lookup func(string) (string, bool)) string {
+	if !strings.Contains(text, "~") {
+		return text
+	}
+	home, ok := lookup("HOME")
+	if !ok {
+		home, _ = os.UserHomeDir()
+	}
+	if home == "" {
+		return text
+	}
+	var b strings.Builder
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		atStart := i == 0 && start || i > 0 && text[i-1] == ':'
+		if c == '~' && atStart && (i+1 == len(text) || text[i+1] == '/' || text[i+1] == ':') {
+			b.WriteString(home)
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// unquotedValue is val without its quotes and escapes: a value joined from
+// words (NAME=a\ b).
+func unquotedValue(val string) string {
 	switch {
 	case len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"':
 		return doubleEscape.ReplaceAllStringFunc(val[1:len(val)-1], func(s string) string {
