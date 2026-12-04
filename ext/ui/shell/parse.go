@@ -377,6 +377,15 @@ func (t *tokenScanner) flush() {
 	}
 }
 
+// literal adds the escaped character c as a segment of its own, not
+// expanded ("\$HOME", "\~"), as a single-quoted one.
+func (t *tokenScanner) literal(c rune) {
+	q := t.quote
+	t.flush()
+	t.segs = append(t.segs, segment{string(c), quoteSingle})
+	t.quote = q
+}
+
 // push ends the token being read.
 func (t *tokenScanner) push() {
 	t.flush()
@@ -475,7 +484,7 @@ func (t *tokenScanner) escaped(c rune) {
 		case 't':
 			t.buf.WriteByte('\t')
 		default:
-			t.buf.WriteRune(c)
+			t.literal(c)
 		}
 		t.st = tokNormal
 	case tokEscDouble:
@@ -487,7 +496,7 @@ func (t *tokenScanner) escaped(c rune) {
 		case 't':
 			t.buf.WriteByte('\t')
 		default:
-			t.buf.WriteRune(c)
+			t.literal(c)
 		}
 		t.st = tokDouble
 	}
@@ -507,11 +516,6 @@ func splitArgs(input string) ([]string, error) {
 }
 
 var assignment = regexp.MustCompile(`(?s)^\$?([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
-var (
-	doubleEscape = regexp.MustCompile(`\\(["\\$` + "`" + `nrt])`)
-	singleEscape = regexp.MustCompile(`\\(')`)
-	plainEscape  = regexp.MustCompile(`\\([ \t\\])`)
-)
 
 // parsed is a command line: its assignments, its words and its
 // redirections (in their order).
@@ -612,20 +616,8 @@ func parseAssignments(toks []token, getenv func(string) (string, bool)) (map[str
 		if m == nil || toks[i].op != "" {
 			break
 		}
+		// "A= cmd": A is empty, and cmd the command.
 		key, val := m[1], m[2]
-		if val == "" && i+1 < len(toks) && toks[i+1].op == "" {
-			i++
-			env[key] = assignedValue(toks[i], 0, lookup)
-			continue
-		}
-		if strings.HasSuffix(val, "\\") && i+1 < len(toks) {
-			for strings.HasSuffix(val, "\\") && i+1 < len(toks) {
-				i++
-				val += " " + toks[i].text
-			}
-			env[key] = unquotedValue(val)
-			continue
-		}
 		env[key] = assignedValue(toks[i], len(toks[i].text)-len(val), lookup)
 	}
 	return env, i
@@ -680,28 +672,6 @@ func expandTildes(text string, start bool, lookup func(string) (string, bool)) s
 	return b.String()
 }
 
-// unquotedValue is val without its quotes and escapes: a value joined from
-// words (NAME=a\ b).
-func unquotedValue(val string) string {
-	switch {
-	case len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"':
-		return doubleEscape.ReplaceAllStringFunc(val[1:len(val)-1], func(s string) string {
-			switch s[1] {
-			case 'n':
-				return "\n"
-			case 'r':
-				return "\r"
-			case 't':
-				return "\t"
-			}
-			return s[1:]
-		})
-	case len(val) >= 2 && val[0] == '\'' && val[len(val)-1] == '\'':
-		return singleEscape.ReplaceAllString(val[1:len(val)-1], "$1")
-	}
-	return plainEscape.ReplaceAllString(val, "$1")
-}
-
 // redirectPath is the file of a redirection, the word tok: one file, from
 // cwd.
 func redirectPath(cwd string, tok token, lookup func(string) (string, bool)) (string, error) {
@@ -726,7 +696,8 @@ func expandArg(cwd string, t token, lookup func(string) (string, bool)) []string
 		}
 	}
 	arg := b.String()
-	if strings.HasPrefix(arg, "~") {
+	// An unquoted "~" only ("\~", "'~'" are one).
+	if len(t.segments) > 0 && t.segments[0].quote == quoteNone && strings.HasPrefix(arg, "~") {
 		home, ok := lookup("HOME")
 		if !ok {
 			home, _ = os.UserHomeDir()

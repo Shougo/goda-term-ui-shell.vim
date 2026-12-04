@@ -62,6 +62,14 @@ func TestParseCommandLine(t *testing.T) {
 		{`A=a~ B="~" C=~user cmd`, map[string]string{"A": "a~", "B": "~", "C": "~user"}, []string{"cmd"}},
 		{"A=1 B=${A}2 cmd", map[string]string{"A": "1", "B": "12"}, []string{"cmd"}},
 		{"A=*.txt cmd", map[string]string{"A": "*.txt"}, []string{"cmd"}},
+		// An empty value: the next word is the command.
+		{"A= cmd arg", map[string]string{"A": ""}, []string{"cmd", "arg"}},
+		{`A=x\\ cmd`, map[string]string{"A": `x\`}, []string{"cmd"}},
+		// Escaped, a character: not expanded.
+		{`echo \$HOGE "\$HOGE" \${HOGE}`, map[string]string{}, []string{"echo", "$HOGE", "$HOGE", "${HOGE}"}},
+		{`A=\$HOGE B="a\$HOGE" cmd`, map[string]string{"A": "$HOGE", "B": "a$HOGE"}, []string{"cmd"}},
+		{`echo \~/x "~/x" '~'`, map[string]string{}, []string{"echo", "~/x", "~/x", "~"}},
+		{`A=\~/x cmd`, map[string]string{"A": "~/x"}, []string{"cmd"}},
 		{"echo $HOGE", map[string]string{}, []string{"echo", "world"}},
 		{`echo "${HOGE}"`, map[string]string{}, []string{"echo", "world"}},
 		{"echo '$HOGE'", map[string]string{}, []string{"echo", "$HOGE"}},

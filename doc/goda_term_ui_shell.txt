@@ -31,10 +31,12 @@ backslashes, leading NAME=value assignments, $VAR and ${VAR}, ~ and globs,
 redirections and pipes.  A directory alone ("../", "./sub", "/tmp") is "cd"
 to it.
 In single quotes, a backslash is a character, as in a POSIX shell: a
-quote in a quoted word is written as 'don'\''t'.
+quote in a quoted word is written as 'don'\''t'.  Out of them, a
+character after a backslash is not expanded: "\$HOME" and "\~" are those
+characters ("~" in quotes too).
 The value of an assignment is expanded as in a shell: its variables, and
 "~" at its start or after a ":" (PATH=~/bin:~/go/bin); not its globs, and
-it is one word.
+it is one word ("A= cmd" runs cmd with A empty).
 
 The redirections of a command, done left to right as in a shell:
 	< {file}	The input from {file}.
