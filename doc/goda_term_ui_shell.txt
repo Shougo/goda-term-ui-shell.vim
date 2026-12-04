@@ -33,7 +33,9 @@ to it.
 In single quotes, a backslash is a character, as in a POSIX shell: a
 quote in a quoted word is written as 'don'\''t'.  Out of them, a
 character after a backslash is not expanded: "\$HOME" and "\~" are those
-characters ("~" in quotes too).
+characters ("~" in quotes too).  So is "*", "?" or "[" in quotes or after
+a backslash: "\*.txt" and '[x]' are no globs, and "[x]"* matches the
+files whose names start with "[x]".
 The value of an assignment is expanded as in a shell: its variables, and
 "~" at its start or after a ":" (PATH=~/bin:~/go/bin); not its globs, and
 it is one word ("A= cmd" runs cmd with A empty).

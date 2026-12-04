@@ -97,6 +97,37 @@ func TestParseCommandLine(t *testing.T) {
 	if p.args[0] != "ls" || !slices.Equal(files, []string{"a.txt", "b.txt"}) || p.args[3] != "nomatch*" {
 		t.Errorf("glob: %q", p.args)
 	}
+	// Quoted or escaped, a character of a glob is that character; with an
+	// unquoted one, it is matched as itself.
+	if err := os.WriteFile(filepath.Join(tmp, "[x].txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for in, want := range map[string][]string{
+		`ls "*.txt"`:    {"ls", "*.txt"},
+		`ls '*.txt'`:    {"ls", "*.txt"},
+		`ls \*.txt`:     {"ls", "*.txt"},
+		`ls a"?".txt`:   {"ls", "a?.txt"},
+		`ls "[x]"*`:     {"ls", "[x].txt"},
+		`ls \[x\].tx?`:  {"ls", "[x].txt"},
+		`ls [ab].txt`:   {"ls", "a.txt", "b.txt"},
+		`ls "[ab]".txt`: {"ls", "[ab].txt"},
+	} {
+		p, err := parseCommandLine(tmp, in, getenv)
+		if err != nil || !slices.Equal(p.args, want) {
+			t.Errorf("%s: %q %v", in, p.args, err)
+		}
+	}
+	// A directory with a character of a glob in its name.
+	dir := filepath.Join(tmp, "d[1]")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "c.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := parseCommandLine(dir, "ls *.txt", getenv); err != nil || !slices.Equal(p.args, []string{"ls", "c.txt"}) {
+		t.Errorf("in %s: %q %v", dir, p.args, err)
+	}
 }
 
 // A command line goes on in the next line when a quote is not closed or it

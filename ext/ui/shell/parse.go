@@ -686,13 +686,26 @@ func redirectPath(cwd string, tok token, lookup func(string) (string, bool)) (st
 	return path, nil
 }
 
+// expandArg is the words of t: its variables expanded (not in single
+// quotes), an unquoted "~" at its start the home directory, and the files
+// it matches when it has an unquoted "*", "?" or "[" (a quoted or escaped
+// one is that character).
 func expandArg(cwd string, t token, lookup func(string) (string, bool)) []string {
-	var b strings.Builder
+	// pattern is arg with the characters of globs that are not quoted
+	// written as globs.
+	var b, pattern strings.Builder
+	glob := false
 	for _, s := range t.segments {
-		if s.quote == quoteSingle {
-			b.WriteString(s.text)
+		text := s.text
+		if s.quote != quoteSingle {
+			text = expandVariables(text, lookup)
+		}
+		b.WriteString(text)
+		if s.quote == quoteNone && strings.ContainsAny(text, "*?[") {
+			glob = true
+			pattern.WriteString(text)
 		} else {
-			b.WriteString(expandVariables(s.text, lookup))
+			pattern.WriteString(escapeGlob(text))
 		}
 	}
 	arg := b.String()
@@ -704,12 +717,15 @@ func expandArg(cwd string, t token, lookup func(string) (string, bool)) []string
 		}
 		if home != "" {
 			arg = home + arg[1:]
+			p := pattern.String()
+			pattern.Reset()
+			pattern.WriteString(escapeGlob(home) + p[1:])
 		}
 	}
-	if strings.ContainsAny(arg, "*?[") {
-		pattern := arg
+	if glob {
+		pattern := pattern.String()
 		if !filepath.IsAbs(pattern) {
-			pattern = filepath.Join(cwd, pattern)
+			pattern = filepath.Join(escapeGlob(cwd), pattern)
 		}
 		if matches, err := filepath.Glob(pattern); err == nil && len(matches) > 0 {
 			for i, m := range matches {
@@ -721,6 +737,26 @@ func expandArg(cwd string, t token, lookup func(string) (string, bool)) []string
 		}
 	}
 	return []string{arg}
+}
+
+// escapeGlob is s as a glob that matches it: "*", "?" and "[" as classes
+// of themselves ("[*]"), as a backslash cannot escape them on Windows.
+func escapeGlob(s string) string {
+	if !strings.ContainsAny(s, "*?[") {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '*', '?', '[':
+			b.WriteByte('[')
+			b.WriteRune(r)
+			b.WriteByte(']')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func isVarStart(c byte) bool {
