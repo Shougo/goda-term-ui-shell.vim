@@ -25,6 +25,11 @@ func TestSplitArgs(t *testing.T) {
 		`echo foo\ bar`:            {"echo", "foo bar"},
 		`cmd "arg with \"quotes\"" 'single'\''s'`: {"cmd", `arg with "quotes"`, "single's"},
 		`echo "" ''`: {"echo", "", ""},
+		// A line continuation is no character, and no empty word.
+		"gh pr create \\\n  --base main \\\n  --title x": {"gh", "pr", "create", "--base", "main", "--title", "x"},
+		"echo ab\\\ncd": {"echo", "abcd"},
+		"echo a \\\n":   {"echo", "a"},
+		"echo \\\nb":    {"echo", "b"},
 	} {
 		got, err := splitArgs(in)
 		if err != nil || len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {

@@ -363,9 +363,10 @@ type tokenScanner struct {
 	segs   []segment
 	buf    strings.Builder
 	// inToken: a token is being read; force: its segment is kept even
-	// empty (quotes).
-	inToken, force bool
-	quote          quoteKind
+	// empty (quotes); wasInToken: inToken before a backslash, for a line
+	// continuation, which is no character.
+	inToken, force, wasInToken bool
+	quote                      quoteKind
 }
 
 // flush ends the segment being read.
@@ -417,6 +418,7 @@ func (t *tokenScanner) normal(i int, c rune, size int) (n int, err error) {
 			t.quote, t.st = quoteSingle, tokSingle
 		}
 	case '\\':
+		t.wasInToken = t.inToken
 		t.quote, t.st, t.inToken = quoteNone, tokEscNormal, true
 	case ' ', '\t':
 		if t.inToken {
@@ -481,6 +483,9 @@ func (t *tokenScanner) escaped(c rune) {
 	case tokEscNormal:
 		switch c {
 		case '\n':
+			// A line continuation: nothing, not an empty word ("a \⏎ b"
+			// is "a b", "a\⏎b" is "ab").
+			t.inToken = t.wasInToken
 		case 't':
 			t.buf.WriteByte('\t')
 		default:
