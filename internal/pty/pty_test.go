@@ -5,34 +5,34 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// terminalUsers says, for an error of a start that names its terminal
-// ("terminal /dev/ttys000"), which processes have it as their terminal and
-// which have it open (ps, lsof): a failure seen only now and then on macOS
-// (EBADF, EPERM) is thought to come from another session that still has a
-// terminal of the same name.
-func terminalUsers(err error) string {
-	m := regexp.MustCompile(`terminal (/dev/[^)\s;]+)`).FindStringSubmatch(err.Error())
-	if m == nil || runtime.GOOS == "windows" {
+// terminalUsers tells, for the terminal name of a start that failed
+// (startFailed, while it is open), the processes that may hold it: those
+// with it as their terminal, this test and its children (zombies too), and
+// any zombie (ps); and those that have it open (lsof). A failure seen only
+// now and then on macOS (EBADF, EPERM) is thought to come from another
+// session that still has a terminal of the same name.
+func terminalUsers(name string) string {
+	if runtime.GOOS == "windows" {
 		return ""
 	}
-	name := m[1]
 	// The column of ps: "s000" for /dev/ttys000 (macOS), "pts/0" (Linux).
 	base := filepath.Base(name)
 	cols := []string{base, strings.TrimPrefix(base, "tty"), strings.TrimPrefix(name, "/dev/")}
+	self := strconv.Itoa(os.Getpid())
 	var b strings.Builder
-	b.WriteString("\nps of " + name + ":\n")
+	b.WriteString("\nps (the terminal " + name + ", this test " + self + " and its children, zombies):\n")
 	out, _ := exec.Command("ps", "-A", "-o", "pid,ppid,pgid,sess,stat,tty,command").CombinedOutput()
 	for i, line := range strings.Split(string(out), "\n") {
 		f := strings.Fields(line)
-		if i == 0 || len(f) > 5 && slices.Contains(cols, f[5]) {
+		if i == 0 || len(f) > 5 && (slices.Contains(cols, f[5]) || f[0] == self || f[1] == self || strings.Contains(f[4], "Z")) {
 			b.WriteString(line + "\n")
 		}
 	}

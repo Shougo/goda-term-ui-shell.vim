@@ -14,6 +14,13 @@ import (
 	"unsafe"
 )
 
+// startFailed, when set (by the tests), tells about the terminal of a
+// start that failed, before it is closed and before the commands started
+// are stopped: what had it then (a failure seen only now and then on
+// macOS, EPERM or EBADF of the command with it as its controlling
+// terminal). Its text goes into the error.
+var startFailed func(terminal string) string
+
 // sysPty: reaped are the commands waited for, as procs.
 type sysPty struct {
 	reaped []atomic.Bool
@@ -100,6 +107,9 @@ func startPipeline(p *Pty, stages []Stage, o Options) error {
 				role = fmt.Sprintf("controlling terminal: its fd %d", ctty)
 			}
 			err = fmt.Errorf("pty: command %d of %d (%s; terminal %s): %w", i+1, n, role, slave.Name(), err)
+			if startFailed != nil {
+				err = fmt.Errorf("%w%s", err, startFailed(slave.Name()))
+			}
 			for _, c := range cmds[:i] {
 				_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
 				_ = c.Wait()
