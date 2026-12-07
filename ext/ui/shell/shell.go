@@ -706,28 +706,21 @@ func (t *instance) start(ctx context.Context, h sdk.Host, p Params, stages []par
 		printError(ctx, h, err.Error())
 		return 127, nil
 	}
-	v, err := h.Call(ctx, "getbufinfo", bufnr)
-	if err != nil {
-		j.Close()
-		return 0, err
-	}
-	var info []struct {
-		Linecount int `json:"linecount"`
-	}
-	_ = sdk.Decode(v, &info)
-	promptLine := 0
-	if len(info) > 0 {
-		promptLine = info[0].Linecount
-	}
 	t.mu.Lock()
 	t.job = j
 	t.mu.Unlock()
 	// The line of its output, before it writes anything (a build that is
-	// quiet for long shows that it runs).
-	if _, err := h.Call(ctx, "goda_term#ui#shell#_running", bufnr); err != nil {
-		log.Printf("goda-term: %v", err)
+	// quiet for long shows that it runs): a new one, or the empty last line
+	// a command before it in a list left.
+	v, err := h.Call(ctx, "goda_term#ui#shell#_running", bufnr)
+	if err != nil {
+		t.mu.Lock()
+		t.job = nil
+		t.mu.Unlock()
+		j.Close()
+		return 0, err
 	}
-	go t.output(h, p, j, bufnr, promptLine)
+	go t.output(h, p, j, bufnr, toInt(v)-1)
 	return 0, nil
 }
 

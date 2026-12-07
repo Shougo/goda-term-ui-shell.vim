@@ -284,14 +284,21 @@ endfunction
 " A command started: a new line under its prompt, as a terminal makes, so
 " that it shows that it runs also before it writes anything. Its output
 " goes there (and what is typed there goes to it); the next prompt does,
-" when it writes nothing.
+" when it writes nothing. After a command of a list ("a && b"), the empty
+" last line out of a prompt is where the terminal is: the next one writes
+" there (a list of commands that write nothing leaves no empty lines).
+" Returns that line.
 function! goda_term#ui#shell#_running(bufnr) abort
-  call appendbufline(a:bufnr, '$', '')
+  if getbufoneline(a:bufnr, '$') !=# ''
+        \ || getbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', 0) > 0
+    call appendbufline(a:bufnr, '$', '')
+  endif
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt', '')
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', 0)
   call setbufvar(a:bufnr, '&modified', 0)
   call goda_term#ui#shell#_move_cursor_last(a:bufnr)
   redraw
+  return getbufinfo(a:bufnr)[0].linecount
 endfunction
 
 " A message after the output: it is the prompt, for the input typed after

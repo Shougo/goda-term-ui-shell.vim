@@ -199,6 +199,17 @@ function! s:shell() abort
     " Nothing written: the next prompt where its output would be.
     let lnum = index(getline(1, '$'), 'goda-term: exit 1') + 1
     call s:check('no output', getline(lnum - 1), '% false')
+    " A list of commands that write nothing: no empty lines between its
+    " prompt and the next one.
+    call goda_term#ui#do_action('send', #{str: 'true && true && true'})
+    call s:wait('getline(line("$") - 2) ==# "% true && true && true" && getline("$") ==# "% "')
+    call s:check('quiet list', getline(line('$') - 2, '$'),
+          \ ['% true && true && true', '| user', '% '])
+    " One that writes, after one that does not: its output on the line.
+    call goda_term#ui#do_action('send', #{str: 'true && echo next'})
+    call s:wait('getline("$") ==# "% " && index(getline(1, "$"), "next") >= 0')
+    call s:check('list output', getline(line('$') - 3, '$'),
+          \ ['% true && echo next', 'next', '| user', '% '])
     call s:errmsgs()
     call goda_term#ui#do_action('send', #{str: 'no-such-command-x'})
     call s:check('not executable', s:errmsgs() =~# 'not an executable', v:true)
