@@ -62,7 +62,7 @@ func setupBinary(t *testing.T, pkg string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return append(os.Environ(),
+	return append(environ(),
 		// The Vim script of goda.vim and goda-term.vim: the modules this
 		// module requires.
 		"GODA_VIM_DIR="+moduleDir(t, "github.com/Shougo/goda.vim"),
@@ -71,6 +71,23 @@ func setupBinary(t *testing.T, pkg string) []string {
 		"GODA_TERM_BINARY="+bin,
 		"GODA_TERM_RESULT="+filepath.Join(dir, "result"),
 	)
+}
+
+// environ is that of the test without the variables of a Vim or a Neovim
+// it may run in (a terminal of it, goda-term-ui-shell.vim): their runtime
+// ($VIMRUNTIME of Neovim for Vim, say) would be that of the editor of the
+// test, without its syntax and highlights.
+func environ() []string {
+	var env []string
+	for _, e := range os.Environ() {
+		name, _, _ := strings.Cut(e, "=")
+		switch name {
+		case "VIM", "VIMRUNTIME", "MYVIMRC", "VIMINIT", "NVIM", "NVIM_LISTEN_ADDRESS":
+			continue
+		}
+		env = append(env, e)
+	}
+	return env
 }
 
 // moduleDir is the directory of the module path this module requires.
