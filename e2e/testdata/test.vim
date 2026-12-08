@@ -210,6 +210,26 @@ function! s:shell() abort
     call s:wait('getline("$") ==# "% " && index(getline(1, "$"), "next") >= 0')
     call s:check('list output', getline(line('$') - 3, '$'),
           \ ['% true && echo next', 'next', '| user', '% '])
+    " The state of the commands (b:goda_term_program_status, as the UI
+    " terminal keeps OSC 7501): working while they run; when they end, none
+    " if the buffer is shown, else done or error until it is entered.
+    call s:check('status seen', b:goda_term_program_status, {})
+    call goda_term#ui#do_action('send', #{str: 'sleep 1 && true'})
+    call s:check('status working', b:goda_term_program_status.state, 'working')
+    let shell = bufnr('%')
+    tabnew
+    call s:wait('getbufvar(' . shell . ', "goda_term_program_status")->get("state", "") ==# "done"', shell)
+    call s:check('status done', [getbufvar(shell, 'goda_term_program_status'),
+          \ getbufvar(shell, 'goda_term_program_status_unseen')],
+          \ [#{state: 'done', app: 'goda-term-ui-shell', code: '0'}, v:true])
+    tabclose
+    call s:check('status entered', b:goda_term_program_status, {})
+    call goda_term#ui#do_action('send', #{str: 'sleep 1; false'})
+    tabnew
+    call s:wait('getbufvar(' . shell . ', "goda_term_program_status")->get("state", "") ==# "error"', shell)
+    call s:check('status error', getbufvar(shell, 'goda_term_program_status').code, '1')
+    tabclose
+    call s:wait('getline("$") ==# "% "')
     call s:errmsgs()
     call goda_term#ui#do_action('send', #{str: 'no-such-command-x'})
     call s:check('not executable', s:errmsgs() =~# 'not an executable', v:true)

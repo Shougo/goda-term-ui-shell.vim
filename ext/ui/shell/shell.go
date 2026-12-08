@@ -473,6 +473,7 @@ func (t *instance) runList(ctx context.Context, h sdk.Host, line string) (bool, 
 		}
 		next, ok := t.next(code)
 		if !ok {
+			t.finished(ctx, h, code)
 			return false, t.newCommandLine(ctx, h, l.params, "")
 		}
 		line = next
@@ -879,7 +880,18 @@ func (o *outputWriter) end(ctx context.Context) {
 		}
 		return
 	}
+	t.finished(ctx, h, code)
 	if err := t.newCommandLine(ctx, h, o.p, ""); err != nil {
+		log.Printf("goda-term: %v", err)
+	}
+}
+
+// finished says that the commands of the command line ended, the last
+// with code: the state of the buffer, when one of them ran
+// (goda_term#ui#shell#_finished()).
+func (t *instance) finished(ctx context.Context, h sdk.Host, code int) {
+	bufnr, _, _ := t.get()
+	if _, err := h.Call(ctx, "goda_term#ui#shell#_finished", bufnr, code); err != nil {
 		log.Printf("goda-term: %v", err)
 	}
 }

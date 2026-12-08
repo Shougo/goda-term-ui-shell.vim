@@ -56,6 +56,7 @@ function! goda_term#ui#shell#_new(name, params) abort
           \ call s:notify_command_line(bufnr('%'))
     " (An undo brings the prompt back, not its highlight.)
     autocmd TextChanged <buffer> call s:highlight_prompt(bufnr('%'))
+    autocmd BufEnter <buffer> call s:seen(bufnr('%'))
   augroup END
   setlocal filetype=goda-term-shell
   return bufnr
@@ -296,9 +297,43 @@ function! goda_term#ui#shell#_running(bufnr) abort
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt', '')
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', 0)
   call setbufvar(a:bufnr, '&modified', 0)
+  call s:set_status(a:bufnr, #{state: 'working', app: 'goda-term-ui-shell'}, v:false)
   call goda_term#ui#shell#_move_cursor_last(a:bufnr)
   redraw
   return getbufinfo(a:bufnr)[0].linecount
+endfunction
+
+" The state of the commands of the buffer {bufnr}, as goda-term-ui-terminal
+" keeps the one a program says (OSC 7501): b:goda_term_program_status is
+" "working" while they run, then "done" or "error" (with the exit status of
+" the last) when it was not shown in the current tab page, until it is
+" entered (b:goda_term_program_status_unseen); {} otherwise.
+function! s:set_status(bufnr, status, unseen) abort
+  call setbufvar(a:bufnr, 'goda_term_program_status', a:status)
+  call setbufvar(a:bufnr, 'goda_term_program_status_unseen', a:unseen)
+endfunction
+
+" The commands of a command line ended, the last with {code}: what a
+" command that ran (not a builtin alone) did.
+function! goda_term#ui#shell#_finished(bufnr, code) abort
+  let status = getbufvar(a:bufnr, 'goda_term_program_status', {})
+  if get(status, 'state', '') !=# 'working'
+    return
+  endif
+  if bufwinid(a:bufnr) >= 0
+    call s:set_status(a:bufnr, {}, v:false)
+    return
+  endif
+  call s:set_status(a:bufnr, #{state: a:code == 0 ? 'done' : 'error',
+        \ app: 'goda-term-ui-shell', code: string(a:code)}, v:true)
+endfunction
+
+" The buffer {bufnr} entered: what ended is seen.
+function! s:seen(bufnr) abort
+  let state = getbufvar(a:bufnr, 'goda_term_program_status', {})->get('state', '')
+  if state ==# 'done' || state ==# 'error'
+    call s:set_status(a:bufnr, {}, v:false)
+  endif
 endfunction
 
 " A message after the output: it is the prompt, for the input typed after

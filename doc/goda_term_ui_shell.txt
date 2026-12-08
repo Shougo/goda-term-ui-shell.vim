@@ -218,6 +218,19 @@ setCommandLine	{str}: the command line of a new prompt.
 terminate	End the command running.
 
 ==============================================================================
+VARIABLES                                        *goda-term-ui-shell-variables*
+
+b:goda_term_program_status
+		The state of the commands of the buffer, as the one a program
+		says by OSC 7501 in goda-term-ui-terminal.vim
+		(|b:goda_term_program_status| there): "working" while they
+		run.  When they end, it is empty if the buffer is shown in the
+		current tab page; else "done" or "error" (the last exited with
+		another status than 0, its "code"), until the buffer is
+		entered, with b:goda_term_program_status_unseen |v:true|.
+		The source term_tab of goda-term.vim shows it.  A builtin
+		alone (cd, ...) changes nothing.
+
 FUNCTIONS                                        *goda-term-ui-shell-functions*
 
                                 *goda_term#ui#shell#redraw_user_prompt()*
