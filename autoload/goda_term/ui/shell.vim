@@ -309,8 +309,19 @@ endfunction
 " the last) when it was not shown in the current tab page, until it is
 " entered (b:goda_term_program_status_unseen); {} otherwise.
 function! s:set_status(bufnr, status, unseen) abort
+  let old = getbufvar(a:bufnr, 'goda_term_program_status', {})
+  let changed = type(old) != v:t_dict || old != a:status
+        \ || getbufvar(a:bufnr, 'goda_term_program_status_unseen', v:false) != a:unseen
   call setbufvar(a:bufnr, 'goda_term_program_status', a:status)
   call setbufvar(a:bufnr, 'goda_term_program_status_unseen', a:unseen)
+  if changed
+    " goda-term.vim shows it (its source term_tab).
+    try
+      call goda_term#fi#_status_changed()
+    catch /^Vim\%((\a\+)\)\=:E117:/
+      " (goda-term.vim older than it.)
+    endtry
+  endif
 endfunction
 
 " The commands of a command line ended, the last with {code}: what a
