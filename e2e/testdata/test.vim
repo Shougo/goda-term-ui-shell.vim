@@ -136,6 +136,14 @@ function! s:shell() abort
   call goda_term#ui#shell#redraw_user_prompt()
   call s:check('user prompt back', [getline(1, '$'), b:goda_term_ui_shell_prompt_lnum, line('.')],
         \ [['| user', '% echo typed'], 2, 2])
+  " Evaluated again when the buffer is entered (changed outside meanwhile).
+  let g:test_user_prompt = '| entered'
+  enew
+  execute 'buffer' s:buf
+  call s:check('user prompt entered', [getline(1, '$'), b:goda_term_ui_shell_prompt_lnum],
+        \ [['| entered', '% echo typed'], 2])
+  unlet g:test_user_prompt
+  call goda_term#ui#shell#redraw_user_prompt()
   call setline('$', '% ')
 
   if has('win32')

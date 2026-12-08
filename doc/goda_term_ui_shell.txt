@@ -181,8 +181,9 @@ startInsert		(boolean)
 
 userPrompt		(string)
 		A Vim expression shown above the prompt (lines by "\n").
-		Evaluated for each prompt; to change it later (when a job of
-		it ends), see |goda_term#ui#shell#redraw_user_prompt()|.
+		Evaluated for each prompt and when the buffer is entered; to
+		change it later (when a job of it ends), see
+		|goda_term#ui#shell#redraw_user_prompt()|.
 
 userPromptHighlight	(string)
 		Default: "Special"
@@ -240,6 +241,7 @@ goda_term#ui#shell#redraw_user_prompt([{bufnr}])
 		draw it when it changed: the command line typed and the cursor
 		stay.  Nothing while a command runs, nor for a buffer not in a
 		window (the expression is evaluated in its window).
+		Entering the buffer does it too.
 		For a user prompt that takes time, as the status of git: give
 		what is known at once, run a job, and call this when it ends:
 >vim

@@ -56,7 +56,7 @@ function! goda_term#ui#shell#_new(name, params) abort
           \ call s:notify_command_line(bufnr('%'))
     " (An undo brings the prompt back, not its highlight.)
     autocmd TextChanged <buffer> call s:highlight_prompt(bufnr('%'))
-    autocmd BufEnter <buffer> call s:seen(bufnr('%'))
+    autocmd BufEnter <buffer> call s:entered(bufnr('%'))
   augroup END
   setlocal filetype=goda-term-shell
   return bufnr
@@ -340,6 +340,14 @@ function! goda_term#ui#shell#_finished(bufnr, code) abort
 endfunction
 
 " The buffer {bufnr} entered: what ended is seen.
+" The buffer {bufnr} entered: the state of the program seen, and the user
+" prompt evaluated again (what it shows may have changed outside, as the
+" branch of git).
+function! s:entered(bufnr) abort
+  call s:seen(a:bufnr)
+  call s:redraw_user_prompt(a:bufnr)
+endfunction
+
 function! s:seen(bufnr) abort
   let state = getbufvar(a:bufnr, 'goda_term_program_status', {})->get('state', '')
   if state ==# 'done' || state ==# 'error'
