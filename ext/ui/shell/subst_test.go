@@ -150,7 +150,11 @@ func TestRunCaptured(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX commands")
 	}
-	cwd := t.TempDir()
+	// (Its real path: pwd says "/private/var/..." of "/var/..." on macOS.)
+	cwd, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	getenv := func(string) (string, bool) { return "", false }
 	run := func(line string) (string, string, error) {
 		t.Helper()

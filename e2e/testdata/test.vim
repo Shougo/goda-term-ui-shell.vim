@@ -52,7 +52,11 @@ function! s:wait(cond, bufnr = bufnr('%')) abort
   " (Is the job of the terminal running?)
   let job = has('nvim') ? getbufvar(a:bufnr, 'terminal_job_id', -1) : -1
   let status = job > 0 ? ' job ' . job . ' ' . string(jobwait([job], 0)) : ''
-  call add(s:errors, 'timed out: ' . a:cond . ' ' . string(lines) . status)
+  " (And the last messages: an error of the command line.)
+  let msgs = split(execute('messages'), "\n")
+  let msgs = msgs[max([0, len(msgs) - 5]) :]
+  call add(s:errors, 'timed out: ' . a:cond . ' ' . string(lines) . status
+        \ . ' messages: ' . string(msgs))
   return v:false
 endfunction
 
