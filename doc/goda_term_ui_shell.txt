@@ -47,11 +47,12 @@ is the output of {command}, its new lines at the end removed: >
 <
 {command} is a command or a pipe, with its assignments, redirections and
 substitutions, run before the command it is in, in the directory of the
-shell, without a terminal (its input is empty); Vim waits for it.  Its
-error goes to the messages; its exit code is not looked at, but a command
-not found is an error.  Out of quotes, its output is split into words at
-the spaces, tabs and new lines (an empty one is no word); it is no glob
-and is not expanded again.  Not supported: a builtin, and commands one
+shell, without a terminal (its input is empty).  Vim does not wait for
+it: "terminate" (<C-c>) stops it, with the commands it started, and the
+command line.  Its error goes to the messages; its exit code is not looked
+at, but a command not found is an error.  Out of quotes, its output is
+split into words at the spaces, tabs and new lines (an empty one is no
+word); it is no glob and is not expanded again.  Not supported: a builtin, and commands one
 after another ("a; b") in it.
 "`{command}`" is the same, but in it "\`", "\\" and "\$" are "`", "\" and
 "$" (as in a shell: "`echo \`date\``").
@@ -239,7 +240,7 @@ send		{str}: executed.  With {noSaveHistory} (v:true), it is not
 		      \ #{str: 'cat ' .. file, noSaveHistory: v:true})
 <
 setCommandLine	{str}: the command line of a new prompt.
-terminate	End the command running.
+terminate	End the command running (or its command substitutions).
 
 ==============================================================================
 VARIABLES                                        *goda-term-ui-shell-variables*

@@ -210,6 +210,27 @@ function! s:shell() abort
     call s:wait('index(getline(1, "$"), "aliased y") >= 0 && getline("$") ==# "% "')
     call goda_term#ui#do_action('send', #{str: "echo `echo b` $((6 * 7))"})
     call s:wait('index(getline(1, "$"), "b 42") >= 0 && getline("$") ==# "% "')
+    " A substitution runs out of the action: Vim does not wait for it, and
+    " "terminate" (<C-c>) stops it, and the command it is in.
+    let start = reltime()
+    call goda_term#ui#do_action('send', #{str: 'echo $(sleep 10) after'})
+    call s:check('substitution not waited', reltimefloat(reltime(start)) < 5, v:true)
+    call s:check('substitution working', b:goda_term_program_status.state, 'working')
+    call goda_term#ui#do_action('terminate')
+    call s:wait('index(getline(1, "$"), "goda-term: interrupted") >= 0 && getline("$") ==# "% "')
+    call s:check('substitution interrupted', [index(getline(1, '$'), 'after'), b:goda_term_program_status],
+          \ [-1, {}])
+    " In a list, the commands after it do not run.
+    call goda_term#ui#do_action('send', #{str: 'echo $(sleep 10); echo listed'})
+    call goda_term#ui#do_action('terminate')
+    call s:wait('getline("$") ==# "% " && len(filter(getline(1, "$"), "v:val ==# ''goda-term: interrupted''")) == 2')
+    " And one that ends goes on.
+    call goda_term#ui#do_action('send', #{str: "echo $(sh -c 'sleep 0.2; echo slept') && echo then"})
+    call s:wait('index(getline(1, "$"), "then") >= 0 && getline("$") ==# "% "')
+    call s:check('substitution then', index(getline(1, '$'), 'slept') >= 0, v:true)
+    " One that cannot run: an error, and the next prompt.
+    call goda_term#ui#do_action('send', #{str: 'echo $(nothere)'})
+    call s:wait('getline(line("$") - 2) ==# "% echo $(nothere)" && getline("$") ==# "% "')
     call goda_term#ui#do_action('send', #{str: 'false'})
     call s:wait('index(getline(1, "$"), "goda-term: exit 1") >= 0 && getline("$") ==# "% "')
     " Nothing written: the next prompt where its output would be.

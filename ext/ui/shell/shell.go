@@ -122,6 +122,14 @@ type instance struct {
 	// list is the rest of the command line running ("a && b"), nil when
 	// none.
 	list *commandList
+	// subst is the command line whose substitutions run, before it starts
+	// (nil: none).
+	subst *substRun
+}
+
+// substRun is a command line whose substitutions run: cancel stops them.
+type substRun struct {
+	cancel context.CancelFunc
 }
 
 // commandList is the commands of a command line still to run after the
@@ -309,8 +317,8 @@ func (t *instance) GetInput(ctx context.Context, h sdk.Host, a term.Args) (strin
 // ended.
 func (t *instance) newCommandLine(ctx context.Context, h sdk.Host, p Params, commandLine string) error {
 	t.mu.Lock()
-	job := t.job
-	t.job = nil
+	job, subst := t.job, t.subst
+	t.job, t.subst = nil, nil
 	t.list = nil
 	if len(t.with) > 0 {
 		commandLine = strings.Join(t.with, " ") + " "
@@ -323,6 +331,9 @@ func (t *instance) newCommandLine(ctx context.Context, h sdk.Host, p Params, com
 	t.mu.Unlock()
 	if job != nil {
 		job.Close()
+	}
+	if subst != nil {
+		subst.cancel()
 	}
 	_, err := h.Call(ctx, "goda_term#ui#shell#_new_command_line", bufnr, p, commandLine)
 	return err
@@ -426,6 +437,11 @@ func (t *instance) execute(ctx context.Context, h sdk.Host, a term.Args, p Param
 	if job != nil {
 		_, err := job.Write([]byte(commandLine + "\n"))
 		return false, err
+	}
+	if t.substituting() {
+		// (No command to type it in yet.)
+		printError(ctx, h, "a command substitution is running (<C-c>: terminate)")
+		return false, nil
 	}
 	// (Of several lines, pasted: the empty line after them.)
 	commandLine = strings.TrimRight(commandLine, " \t\n")
@@ -548,6 +564,100 @@ func (t *instance) parse(cwd string, p Params, line string, environ map[string]s
 func (t *instance) run(ctx context.Context, h sdk.Host, a term.Args, p Params, line string,
 	environ map[string]string, inList bool) (started bool, code int, err error) {
 	_, cwd, _ := t.get()
+	// "time" first: the substitutions of the command after it run once,
+	// with it.
+	hasSubst := false
+	look := func(string) (string, error) {
+		hasSubst = true
+		return "", nil
+	}
+	stages, err := t.parse(cwd, p, line, environ, look)
+	if err == nil && len(stages[0].args) > 0 && stages[0].args[0] == "time" {
+		t.mu.Lock()
+		t.startTime = time.Now()
+		t.mu.Unlock()
+		return t.run(ctx, h, a, p, timedLine(line, stages[0].args[1:]), environ, inList)
+	}
+	if hasSubst && err == nil {
+		return t.runSubstituted(ctx, h, a, p, line, environ, inList)
+	}
+	return t.runStages(ctx, h, a, p, line, stages, err, environ, inList)
+}
+
+// runSubstituted runs the command line line, whose substitutions run
+// first, out of the action (Vim does not wait for them, and "terminate"
+// stops them): it is started, and goes on as one that ended.
+func (t *instance) runSubstituted(ctx context.Context, h sdk.Host, a term.Args, p Params, line string,
+	environ map[string]string, inList bool) (started bool, code int, err error) {
+	bufnr, cwd, _ := t.get()
+	if _, err := h.Call(ctx, "goda_term#ui#shell#_running", bufnr); err != nil {
+		return false, 0, err
+	}
+	sctx, cancel := context.WithCancel(context.Background())
+	run := &substRun{cancel: cancel}
+	t.mu.Lock()
+	t.subst = run
+	t.mu.Unlock()
+	go func() {
+		defer cancel()
+		ctx := context.Background()
+		stages, err := t.parse(cwd, p, line, environ, t.substituter(sctx, h, p, environ))
+		t.mu.Lock()
+		mine := t.subst == run
+		if mine {
+			t.subst = nil
+		}
+		t.mu.Unlock()
+		if !mine {
+			// A new prompt ended it.
+			return
+		}
+		if sctx.Err() != nil {
+			_, _ = h.Call(ctx, "goda_term#ui#shell#_message", bufnr, "goda-term: interrupted")
+			t.afterCommand(ctx, h, p, 130)
+			return
+		}
+		started, code, err := t.runStages(ctx, h, a, p, line, stages, err, environ, inList)
+		switch {
+		case err != nil:
+			log.Printf("goda-term: %v", err)
+		case started:
+		case inList:
+			t.afterCommand(ctx, h, p, code)
+		default:
+			// (Its prompt is there.)
+			t.finished(ctx, h, code)
+		}
+	}()
+	return true, 0, nil
+}
+
+// substituting: the substitutions of a command line run.
+func (t *instance) substituting() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.subst != nil
+}
+
+// afterCommand goes on after a command that exited with code: with the
+// list, or the next prompt.
+func (t *instance) afterCommand(ctx context.Context, h sdk.Host, p Params, code int) {
+	if next, ok := t.next(code); ok {
+		if _, err := t.runList(ctx, h, next); err != nil {
+			log.Printf("goda-term: %v", err)
+		}
+		return
+	}
+	t.finished(ctx, h, code)
+	if err := t.newCommandLine(ctx, h, p, ""); err != nil {
+		log.Printf("goda-term: %v", err)
+	}
+}
+
+// runStages runs the commands of the command line line, parsed (err: it
+// could not be), as run does.
+func (t *instance) runStages(ctx context.Context, h sdk.Host, a term.Args, p Params, line string,
+	stages []parsed, err error, environ map[string]string, inList bool) (started bool, code int, _ error) {
 	// done: what did not start, and the prompt after it (not in a list).
 	done := func(code int) (bool, int, error) {
 		if inList {
@@ -555,16 +665,6 @@ func (t *instance) run(ctx context.Context, h sdk.Host, a term.Args, p Params, l
 		}
 		return false, code, t.newCommandLine(ctx, h, p, "")
 	}
-	// "time" first: the substitutions of the command after it run once,
-	// with it.
-	if stages, err := t.parse(cwd, p, line, environ, noSubst); err == nil &&
-		len(stages[0].args) > 0 && stages[0].args[0] == "time" {
-		t.mu.Lock()
-		t.startTime = time.Now()
-		t.mu.Unlock()
-		return t.run(ctx, h, a, p, timedLine(line, stages[0].args[1:]), environ, inList)
-	}
-	stages, err := t.parse(cwd, p, line, environ, t.substituter(ctx, h, p, environ))
 	if err != nil || len(stages[0].args) == 0 {
 		if err != nil {
 			printError(ctx, h, err.Error())
@@ -881,16 +981,7 @@ func (o *outputWriter) end(ctx context.Context) {
 			fmt.Sprintf("goda-term: %d ms", time.Since(start).Milliseconds()))
 	}
 	// The next command of the list ("a && b").
-	if next, ok := t.next(code); ok {
-		if _, err := t.runList(ctx, h, next); err != nil {
-			log.Printf("goda-term: %v", err)
-		}
-		return
-	}
-	t.finished(ctx, h, code)
-	if err := t.newCommandLine(ctx, h, o.p, ""); err != nil {
-		log.Printf("goda-term: %v", err)
-	}
+	t.afterCommand(ctx, h, o.p, code)
 }
 
 // finished says that the commands of the command line ended, the last
@@ -1176,7 +1267,7 @@ func (t *instance) actRedraw(ctx context.Context, h sdk.Host, _ term.Args, p Par
 // send {str}: executed (noSaveHistory: not written in the history).
 func (t *instance) actSend(ctx context.Context, h sdk.Host, a term.Args, p Params, ap term.Params) error {
 	p.noSaveHistory, _ = ap["noSaveHistory"].(bool)
-	if _, _, job := t.get(); job == nil {
+	if _, _, job := t.get(); job == nil && !t.substituting() {
 		if err := t.newCommandLine(ctx, h, p, str(ap, "str")); err != nil {
 			return err
 		}
@@ -1194,6 +1285,14 @@ func (t *instance) actSetCommandLine(ctx context.Context, h sdk.Host, _ term.Arg
 func (t *instance) actTerminate(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ term.Params) error {
 	if _, _, job := t.get(); job != nil {
 		return job.Close()
+	}
+	t.mu.Lock()
+	subst := t.subst
+	t.mu.Unlock()
+	if subst != nil {
+		// Its substitutions stop: it says so, and goes on.
+		subst.cancel()
+		return nil
 	}
 	return t.newCommandLine(ctx, h, p, "")
 }

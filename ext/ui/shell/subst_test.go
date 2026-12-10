@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"time"
 )
 
 // fakeSubst is the output of the commands of outputs, and the commands run.
@@ -179,6 +180,26 @@ func TestRunCaptured(t *testing.T) {
 		out, errOut, err := run(tc.in)
 		if err != nil || out != tc.out || errOut != tc.err {
 			t.Errorf("%s: %q %q %v", tc.in, out, errOut, err)
+		}
+	}
+	// Stopped: its commands too, and those they started.
+	for _, in := range []string{"sleep 10", "sh -c 'sleep 10; echo no'", "sh -c 'sleep 10 & wait'", "sleep 10 | cat"} {
+		stages, err := parsePipeline(cwd, in, getenv, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths := make([]string, len(stages))
+		for i, c := range stages {
+			if paths[i], err = exec.LookPath(c.args[0]); err != nil {
+				t.Skip(err)
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		start := time.Now()
+		out, _, err := runCaptured(ctx, cwd, stages, paths, map[string]string{"PATH": os.Getenv("PATH")})
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) || out != "" || time.Since(start) > 5*time.Second {
+			t.Errorf("%s stopped: %q %v in %v", in, out, err, time.Since(start))
 		}
 	}
 	if _, _, err := runCaptured(context.Background(), cwd, []parsed{{args: []string{"x"}}},

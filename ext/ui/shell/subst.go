@@ -76,7 +76,8 @@ func (t *instance) substituter(ctx context.Context, h sdk.Host, p Params, enviro
 
 // runCaptured runs the pipeline of the stages (paths: their commands) in
 // cwd, its input nothing: its output and its error. Its exit code is not
-// an error (as in a shell); a command that cannot start is.
+// an error (as in a shell); a command that cannot start is, and ctx done
+// (its commands stopped).
 func runCaptured(ctx context.Context, cwd string, stages []parsed, paths []string,
 	environ map[string]string) (stdout, stderr string, err error) {
 	// The parent's ends of the pipes, closed once the commands have them.
@@ -110,6 +111,13 @@ func runCaptured(ctx context.Context, cwd string, stages []parsed, paths []strin
 		return done
 	}
 	outDone, errDone := read(&out, outR), read(&errOut, errR)
+	// Stopped, a command left by it (in the background) does not keep
+	// them open.
+	stop := context.AfterFunc(ctx, func() {
+		outR.Close()
+		errR.Close()
+	})
+	defer stop()
 
 	var started []*exec.Cmd
 	var in *os.File
@@ -119,18 +127,19 @@ func runCaptured(ctx context.Context, cwd string, stages []parsed, paths []strin
 		if i+1 < len(stages) {
 			r, w, err := os.Pipe()
 			if err != nil {
-				return finish(started, closeParents, outDone, errDone, &out, &errOut, err)
+				return finish(ctx, started, closeParents, outDone, errDone, &out, &errOut, err)
 			}
 			parents = append(parents, r, w)
 			std[1], in = w, r
 		}
 		files, closeFiles, err := openRedirectionsFrom(std, c.redirs)
 		if err != nil {
-			return finish(started, closeParents, outDone, errDone, &out, &errOut, err)
+			return finish(ctx, started, closeParents, outDone, errDone, &out, &errOut, err)
 		}
 		parents = append(parents, closerFunc(closeFiles))
 		cmd := exec.CommandContext(ctx, paths[i], c.args[1:]...)
 		cmd.Dir, cmd.Env = cwd, commandEnv(environ, c.env)
+		killGroup(cmd)
 		// (A nil *os.File is no file for exec: nothing.)
 		if files[0] != nil {
 			cmd.Stdin = files[0]
@@ -142,16 +151,16 @@ func runCaptured(ctx context.Context, cwd string, stages []parsed, paths []strin
 			cmd.Stderr = files[2]
 		}
 		if err := cmd.Start(); err != nil {
-			return finish(started, closeParents, outDone, errDone, &out, &errOut, err)
+			return finish(ctx, started, closeParents, outDone, errDone, &out, &errOut, err)
 		}
 		started = append(started, cmd)
 	}
-	return finish(started, closeParents, outDone, errDone, &out, &errOut, nil)
+	return finish(ctx, started, closeParents, outDone, errDone, &out, &errOut, nil)
 }
 
 // finish waits for the commands started, after the parent's ends of their
 // pipes are closed, and for their output and error.
-func finish(started []*exec.Cmd, closeParents func(), outDone, errDone <-chan struct{},
+func finish(ctx context.Context, started []*exec.Cmd, closeParents func(), outDone, errDone <-chan struct{},
 	out, errOut *bytes.Buffer, err error) (string, string, error) {
 	closeParents()
 	if err != nil {
@@ -164,6 +173,9 @@ func finish(started []*exec.Cmd, closeParents func(), outDone, errDone <-chan st
 	}
 	<-outDone
 	<-errDone
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
 	return out.String(), errOut.String(), err
 }
 
