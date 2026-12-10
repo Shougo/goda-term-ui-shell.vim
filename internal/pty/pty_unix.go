@@ -5,6 +5,7 @@ package pty
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"slices"
@@ -88,9 +89,16 @@ func startPipeline(p *Pty, stages []Stage, o Options) error {
 		}
 	}
 	cmds := make([]*exec.Cmd, n)
-	for i, s := range stages {
+	// command is that of stage i, under a leader or not.
+	command := func(i int, s Stage, leader bool) *exec.Cmd {
 		cmd := exec.Command(s.Path, s.Args...)
-		cmd.Env, cmd.Dir = s.Env, o.Dir
+		cmd.Env = s.Env
+		if leader {
+			if l, err := leaderCmd(s.Path, s.Args, s.Env, ctty); err == nil {
+				cmd = l
+			}
+		}
+		cmd.Dir = o.Dir
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = files[i][0], files[i][1], files[i][2]
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		if i == owner {
@@ -99,7 +107,19 @@ func startPipeline(p *Pty, stages []Stage, o Options) error {
 			}
 			cmd.SysProcAttr.Setctty, cmd.SysProcAttr.Ctty = true, ctty
 		}
-		if err := cmd.Start(); err != nil {
+		return cmd
+	}
+	for i, s := range stages {
+		leader := i == owner && useLeader
+		cmd := command(i, s, leader)
+		err := cmd.Start()
+		if err != nil && leader && errors.Is(err, fs.ErrNotExist) {
+			// The executable of the leader is gone (rebuilt): without
+			// it (the output may be lost then).
+			cmd = command(i, s, false)
+			err = cmd.Start()
+		}
+		if err != nil {
 			// Which one, and the terminal: a failure seen only now and
 			// then (EBADF on macOS) is to be told from the others.
 			role := "no controlling terminal"

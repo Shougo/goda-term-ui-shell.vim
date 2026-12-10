@@ -35,3 +35,7 @@ func open() (master, slave *os.File, err error) {
 	}
 	return master, slave, nil
 }
+
+// drain waits until the output written in the terminal fd is read
+// (tcdrain()).
+func drain(fd uintptr) error { return ioctl(fd, syscall.TIOCDRAIN, 0) }
