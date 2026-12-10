@@ -95,7 +95,8 @@ one).
 Its commands run one after another, as in a shell: "a && b" runs b after a
 succeeded, "a || b" after it failed, "a; b" anyway ("cd" among them changes
 the directory of the next ones).  A command interrupted ("terminate") ends
-them.  The command line is one line of the history.  "&&", "||" or "|"
+them.  Vim does not wait for them: the action returns when the first one
+starts.  The command line is one line of the history.  "&&", "||" or "|"
 at the end of a line goes on in the next one.
 
 A command line goes on in the lines under its prompt, as in a shell: a

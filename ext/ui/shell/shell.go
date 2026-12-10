@@ -2,7 +2,8 @@
 // where each command line runs in a pseudo terminal of its own, and its
 // output (with the ANSI colors) is written in the buffer. The command line
 // is not given to a shell: there are builtins (cd, history, time, vim,
-// with), aliases, and the expansions of parse.go.
+// with), aliases, and the expansions of parse.go; its commands run one
+// after another (script.go), by interp.go.
 package shell
 
 import (
@@ -115,30 +116,18 @@ type instance struct {
 	bufnr       int
 	cwd, oldCwd string
 	// job is the command running, if any.
-	job       *pty.Pty
-	stack     []string
-	with      []string
-	startTime time.Time
-	// list is the rest of the command line running ("a && b"), nil when
-	// none.
-	list *commandList
-	// subst is the command line whose substitutions run, before it starts
-	// (nil: none).
-	subst *substRun
+	job   *pty.Pty
+	stack []string
+	with  []string
+	// interp runs the commands of the command line, nil when none.
+	interp *interp
 }
 
-// substRun is a command line whose substitutions run: cancel stops them.
-type substRun struct {
-	cancel context.CancelFunc
-}
-
-// commandList is the commands of a command line still to run after the
-// one running, with what they run with.
-type commandList struct {
-	items   []listItem
-	args    term.Args
-	params  Params
-	environ map[string]string
+// running: the commands of a command line run.
+func (t *instance) running() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.interp != nil
 }
 
 func params(a term.Args) (Params, error) { return term.DecodeParams(a.Params, DefaultParams()) }
@@ -317,9 +306,8 @@ func (t *instance) GetInput(ctx context.Context, h sdk.Host, a term.Args) (strin
 // ended.
 func (t *instance) newCommandLine(ctx context.Context, h sdk.Host, p Params, commandLine string) error {
 	t.mu.Lock()
-	job, subst := t.job, t.subst
-	t.job, t.subst = nil, nil
-	t.list = nil
+	job, in := t.job, t.interp
+	t.job, t.interp = nil, nil
 	if len(t.with) > 0 {
 		commandLine = strings.Join(t.with, " ") + " "
 	}
@@ -332,8 +320,8 @@ func (t *instance) newCommandLine(ctx context.Context, h sdk.Host, p Params, com
 	if job != nil {
 		job.Close()
 	}
-	if subst != nil {
-		subst.cancel()
+	if in != nil {
+		in.cancel()
 	}
 	_, err := h.Call(ctx, "goda_term#ui#shell#_new_command_line", bufnr, p, commandLine)
 	return err
@@ -429,104 +417,71 @@ func (t *instance) expandDirectory(ctx context.Context, h sdk.Host, path string)
 	return ""
 }
 
-// execute runs commandLine (or types it in the command running): whether a
-// command was started, which writes the next prompt itself. Its commands
-// ("a && b") run one after another.
-func (t *instance) execute(ctx context.Context, h sdk.Host, a term.Args, p Params, commandLine string) (bool, error) {
+// execute runs commandLine (or types it in the command running). Its
+// commands run out of the action, which waits only until the first one
+// starts.
+func (t *instance) execute(ctx context.Context, h sdk.Host, a term.Args, p Params, commandLine string) error {
 	_, cwd, job := t.get()
 	if job != nil {
 		_, err := job.Write([]byte(commandLine + "\n"))
-		return false, err
+		return err
 	}
-	if t.substituting() {
-		// (No command to type it in yet.)
-		printError(ctx, h, "a command substitution is running (<C-c>: terminate)")
-		return false, nil
+	if t.running() {
+		// (No command to type it in.)
+		printError(ctx, h, "a command line is running (<C-c>: terminate)")
+		return nil
 	}
 	// (Of several lines, pasted: the empty line after them.)
 	commandLine = strings.TrimRight(commandLine, " \t\n")
 	if commandLine == "" {
-		return false, nil
+		return nil
 	}
-	items, err := splitList(commandLine)
-	if err != nil || len(items) == 0 {
+	script, err := parseScript(commandLine)
+	if err != nil || len(script.items) == 0 {
 		if err != nil {
 			printError(ctx, h, err.Error())
 		}
-		return false, t.newCommandLine(ctx, h, p, "")
+		return t.newCommandLine(ctx, h, p, "")
 	}
 	environ := map[string]string{}
 	if v, err := h.Call(ctx, "environ"); err == nil {
 		_ = sdk.Decode(v, &environ)
 	}
-	// (Its substitutions run with it, not to be written in the history.)
-	if cls, err := t.parse(cwd, p, items[0].line, environ, noSubst); err == nil && len(cls[0].args) > 0 &&
-		!p.noSaveHistory && !slices.Contains(p.NoSaveHistoryCommands, cls[0].args[0]) {
+	if name := t.firstCommand(cwd, p, script, environ); name != "" &&
+		!p.noSaveHistory && !slices.Contains(p.NoSaveHistoryCommands, name) {
 		t.appendHistory(ctx, h, p, commandLine)
 	}
-	if len(items) == 1 {
-		started, _, err := t.run(ctx, h, a, p, items[0].line, environ, false)
-		return started, err
-	}
+	in := newInterp(t, h, a, p, environ)
 	t.mu.Lock()
-	t.list = &commandList{items[1:], a, p, environ}
+	t.interp = in
 	t.mu.Unlock()
-	return t.runList(ctx, h, items[0].line)
+	go in.run(script)
+	// (A loop of builtins alone does not hold Vim either.)
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-in.ready:
+	case <-timer.C:
+	}
+	return nil
 }
 
-// runList runs line, then the commands of the list after it, until one is
-// started (its end goes on with the list) or there are no more.
-func (t *instance) runList(ctx context.Context, h sdk.Host, line string) (bool, error) {
-	for {
-		t.mu.Lock()
-		l := t.list
-		t.mu.Unlock()
-		if l == nil {
-			return false, nil
-		}
-		started, code, err := t.run(ctx, h, l.args, l.params, line, l.environ, true)
-		if err != nil || started {
-			return started, err
-		}
-		next, ok := t.next(code)
-		if !ok {
-			t.finished(ctx, h, code)
-			return false, t.newCommandLine(ctx, h, l.params, "")
-		}
-		line = next
+// firstCommand is the name of the first command of the script, "" when it
+// cannot be parsed (its substitutions do not run).
+func (t *instance) firstCommand(cwd string, p Params, script *listNode, environ map[string]string) string {
+	n := script.items[0].pipes[0].cmd.(*simpleNode)
+	if cls, err := t.parse(cwd, p, n.line, environ, noSubst); err == nil && len(cls[0].args) > 0 {
+		return cls[0].args[0]
 	}
-}
-
-// next is the command of the list to run after one that exited with
-// code: "&&" after a success, "||" after a failure, ";" anyway, as in a
-// shell. A command interrupted (by a signal) ends the list.
-func (t *instance) next(code int) (string, bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.list == nil {
-		return "", false
-	}
-	if code < 0 || code > 128 {
-		t.list.items = nil
-	}
-	for len(t.list.items) > 0 {
-		it := t.list.items[0]
-		t.list.items = t.list.items[1:]
-		if it.op == ";" || it.op == "&&" && code == 0 || it.op == "||" && code != 0 {
-			return it.line, true
-		}
-	}
-	return "", false
+	return ""
 }
 
 // parse is the command line line: its commands (several in a pipe), their
-// aliases expanded; subst runs its command substitutions.
-func (t *instance) parse(cwd string, p Params, line string, environ map[string]string,
+// aliases expanded, with the variables of lookup; subst runs its command
+// substitutions.
+func (t *instance) parse(cwd string, p Params, line string, lookup map[string]string,
 	subst substFunc) ([]parsed, error) {
-	getenv := func(k string) (string, bool) {
-		v, ok := environ[k]
-		return v, ok
-	}
+	getenv := mapLookup(lookup)
 	stages, err := parsePipeline(cwd, line, getenv, subst)
 	if err != nil {
 		return nil, err
@@ -556,176 +511,6 @@ func (t *instance) parse(cwd string, p Params, line string, environ map[string]s
 		out = append(out, as...)
 	}
 	return out, nil
-}
-
-// run runs the command line line, one command: whether it was started (it
-// writes the next prompt itself, or goes on with the list), or how it
-// exited. inList: of a list, which shows the next prompt.
-func (t *instance) run(ctx context.Context, h sdk.Host, a term.Args, p Params, line string,
-	environ map[string]string, inList bool) (started bool, code int, err error) {
-	_, cwd, _ := t.get()
-	// "time" first: the substitutions of the command after it run once,
-	// with it.
-	hasSubst := false
-	look := func(string) (string, error) {
-		hasSubst = true
-		return "", nil
-	}
-	stages, err := t.parse(cwd, p, line, environ, look)
-	if err == nil && len(stages[0].args) > 0 && stages[0].args[0] == "time" {
-		t.mu.Lock()
-		t.startTime = time.Now()
-		t.mu.Unlock()
-		return t.run(ctx, h, a, p, timedLine(line, stages[0].args[1:]), environ, inList)
-	}
-	if hasSubst && err == nil {
-		return t.runSubstituted(ctx, h, a, p, line, environ, inList)
-	}
-	return t.runStages(ctx, h, a, p, line, stages, err, environ, inList)
-}
-
-// runSubstituted runs the command line line, whose substitutions run
-// first, out of the action (Vim does not wait for them, and "terminate"
-// stops them): it is started, and goes on as one that ended.
-func (t *instance) runSubstituted(ctx context.Context, h sdk.Host, a term.Args, p Params, line string,
-	environ map[string]string, inList bool) (started bool, code int, err error) {
-	bufnr, cwd, _ := t.get()
-	if _, err := h.Call(ctx, "goda_term#ui#shell#_running", bufnr); err != nil {
-		return false, 0, err
-	}
-	sctx, cancel := context.WithCancel(context.Background())
-	run := &substRun{cancel: cancel}
-	t.mu.Lock()
-	t.subst = run
-	t.mu.Unlock()
-	go func() {
-		defer cancel()
-		ctx := context.Background()
-		stages, err := t.parse(cwd, p, line, environ, t.substituter(sctx, h, p, environ))
-		t.mu.Lock()
-		mine := t.subst == run
-		if mine {
-			t.subst = nil
-		}
-		t.mu.Unlock()
-		if !mine {
-			// A new prompt ended it.
-			return
-		}
-		if sctx.Err() != nil {
-			_, _ = h.Call(ctx, "goda_term#ui#shell#_message", bufnr, "goda-term: interrupted")
-			t.afterCommand(ctx, h, p, 130)
-			return
-		}
-		started, code, err := t.runStages(ctx, h, a, p, line, stages, err, environ, inList)
-		switch {
-		case err != nil:
-			log.Printf("goda-term: %v", err)
-		case started:
-		case inList:
-			t.afterCommand(ctx, h, p, code)
-		default:
-			// (Its prompt is there.)
-			t.finished(ctx, h, code)
-		}
-	}()
-	return true, 0, nil
-}
-
-// substituting: the substitutions of a command line run.
-func (t *instance) substituting() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.subst != nil
-}
-
-// afterCommand goes on after a command that exited with code: with the
-// list, or the next prompt.
-func (t *instance) afterCommand(ctx context.Context, h sdk.Host, p Params, code int) {
-	if next, ok := t.next(code); ok {
-		if _, err := t.runList(ctx, h, next); err != nil {
-			log.Printf("goda-term: %v", err)
-		}
-		return
-	}
-	t.finished(ctx, h, code)
-	if err := t.newCommandLine(ctx, h, p, ""); err != nil {
-		log.Printf("goda-term: %v", err)
-	}
-}
-
-// runStages runs the commands of the command line line, parsed (err: it
-// could not be), as run does.
-func (t *instance) runStages(ctx context.Context, h sdk.Host, a term.Args, p Params, line string,
-	stages []parsed, err error, environ map[string]string, inList bool) (started bool, code int, _ error) {
-	// done: what did not start, and the prompt after it (not in a list).
-	done := func(code int) (bool, int, error) {
-		if inList {
-			return false, code, nil
-		}
-		return false, code, t.newCommandLine(ctx, h, p, "")
-	}
-	if err != nil || len(stages[0].args) == 0 {
-		if err != nil {
-			printError(ctx, h, err.Error())
-		}
-		return done(1)
-	}
-	cl := stages[0]
-	if msg := t.checkStages(stages); msg != "" {
-		printError(ctx, h, msg)
-		return done(1)
-	}
-	if ok, started, code, err := t.runInShell(ctx, h, a, p, line, cl.args, inList, done); ok {
-		return started, code, err
-	}
-	paths, code, err := findCommands(ctx, h, stages)
-	if err != nil || code != 0 {
-		if err != nil {
-			return false, 0, err
-		}
-		return done(code)
-	}
-	if code, err := t.start(ctx, h, p, stages, paths, environ); err != nil || code != 0 {
-		if err != nil {
-			return false, 0, err
-		}
-		return done(code)
-	}
-	return true, 0, nil
-}
-
-// runInShell runs what is no command to start: "cd" in a list, a builtin
-// (cmd, args), or a directory alone (cd there). ok is whether it was one
-// of them; then started, code and err are those of run (done: what did not
-// start).
-func (t *instance) runInShell(ctx context.Context, h sdk.Host, a term.Args, p Params, line string,
-	cl []string, inList bool, done func(int) (bool, int, error)) (ok, started bool, code int, err error) {
-	cmd, args := cl[0], cl[1:]
-	if cmd == "cd" && inList {
-		dir := ""
-		if len(args) > 0 {
-			dir = args[0]
-		}
-		ok, err := t.chdir(ctx, h, dir)
-		return true, false, status(ok), err
-	}
-	if b, found := t.builtins()[cmd]; found {
-		started, skip, err := b(ctx, h, a, p, args)
-		if err != nil || started || skip {
-			return true, started, 0, err
-		}
-		started, code, err := done(0)
-		return true, started, code, err
-	}
-	if dir := t.expandDirectory(ctx, h, line); dir != "" {
-		if inList {
-			ok, err := t.chdir(ctx, h, dir)
-			return true, false, status(ok), err
-		}
-		return true, false, 0, t.cd(ctx, h, p, dir)
-	}
-	return false, false, 0, nil
 }
 
 // timedLine is the command line after "time" (args, its words): the rest of
@@ -787,12 +572,12 @@ func findCommands(ctx context.Context, h sdk.Host, stages []parsed) (paths []str
 	return paths, 0, nil
 }
 
-// start starts the pipeline of the stages (paths: their commands), whose
-// output goes to the buffer after its last line. code: it did not start
-// (said already).
-func (t *instance) start(ctx context.Context, h sdk.Host, p Params, stages []parsed, paths []string,
-	environ map[string]string) (code int, err error) {
+// start starts the pipeline of the stages (paths: their commands) of the
+// commands of in, whose output goes to the buffer after its last line.
+// code: it did not start (said already).
+func (t *instance) start(ctx context.Context, h sdk.Host, in *interp, stages []parsed, paths []string) (code int, err error) {
 	bufnr, cwd, _ := t.get()
+	p, environ := in.p, in.environ
 	ps := make([]pty.Stage, len(stages))
 	for i, c := range stages {
 		files, closeFiles, err := openRedirections(c.redirs)
@@ -815,8 +600,16 @@ func (t *instance) start(ctx context.Context, h sdk.Host, p Params, stages []par
 		return 127, nil
 	}
 	t.mu.Lock()
-	t.job = j
+	ours := t.interp == in && in.ctx.Err() == nil
+	if ours {
+		t.job = j
+	}
 	t.mu.Unlock()
+	if !ours {
+		// Stopped before it started.
+		j.Close()
+		return 130, nil
+	}
 	// The line of its output, before it writes anything (a build that is
 	// quiet for long shows that it runs): a new one, or the empty last line
 	// a command before it in a list left.
@@ -828,7 +621,7 @@ func (t *instance) start(ctx context.Context, h sdk.Host, p Params, stages []par
 		j.Close()
 		return 0, err
 	}
-	go t.output(h, p, j, bufnr, toInt(v)-1)
+	go t.output(h, p, in, j, bufnr, toInt(v)-1)
 	return 0, nil
 }
 
@@ -840,11 +633,11 @@ func status(ok bool) int {
 	return 1
 }
 
-// output writes what the command j writes after the line promptLine, then
-// the next prompt.
-func (t *instance) output(h sdk.Host, p Params, j *pty.Pty, bufnr, promptLine int) {
+// output writes what the command j (of the commands of in) writes after
+// the line promptLine.
+func (t *instance) output(h sdk.Host, p Params, in *interp, j *pty.Pty, bufnr, promptLine int) {
 	ctx := context.Background()
-	o := &outputWriter{t: t, h: h, p: p, j: j, bufnr: bufnr, promptLine: promptLine, r: newRenderer()}
+	o := &outputWriter{t: t, h: h, p: p, in: in, j: j, bufnr: bufnr, promptLine: promptLine, r: newRenderer()}
 	var err error
 	if o.password, err = regexp.Compile(p.PasswordPattern); err != nil {
 		printError(ctx, h, "passwordPattern: "+err.Error())
@@ -895,9 +688,11 @@ func readChunks(j *pty.Pty) <-chan string {
 // outputWriter writes the output of the command j in the buffer bufnr,
 // after the line promptLine.
 type outputWriter struct {
-	t          *instance
-	h          sdk.Host
-	p          Params
+	t *instance
+	h sdk.Host
+	p Params
+	// in runs the commands, j among them.
+	in         *interp
 	j          *pty.Pty
 	bufnr      int
 	promptLine int
@@ -956,8 +751,8 @@ func (o *outputWriter) flush(ctx context.Context) {
 	}
 }
 
-// end waits for the command, says how it exited (and how long it took, for
-// time), then goes on with the list or the next prompt.
+// end waits for the command, says how it exited, and gives its exit code
+// to the commands it is of.
 func (o *outputWriter) end(ctx context.Context) {
 	t, h := o.t, o.h
 	code := o.j.Wait()
@@ -966,22 +761,15 @@ func (o *outputWriter) end(ctx context.Context) {
 	if mine {
 		t.job = nil
 	}
-	start := t.startTime
-	t.startTime = time.Time{}
 	t.mu.Unlock()
 	o.j.Close()
-	if !mine {
-		return
-	}
-	if code != 0 {
+	if mine && code != 0 {
 		_, _ = h.Call(ctx, "goda_term#ui#shell#_message", o.bufnr, fmt.Sprintf("goda-term: exit %d", code))
 	}
-	if !start.IsZero() {
-		_, _ = h.Call(ctx, "goda_term#ui#shell#_message", o.bufnr,
-			fmt.Sprintf("goda-term: %d ms", time.Since(start).Milliseconds()))
+	select {
+	case o.in.jobDone <- code:
+	default:
 	}
-	// The next command of the list ("a && b").
-	t.afterCommand(ctx, h, o.p, code)
 }
 
 // finished says that the commands of the command line ended, the last
@@ -1018,22 +806,23 @@ func (c ANSIColorHighlights) group(s span) (string, string, int) {
 	return "", "", 0
 }
 
-// builtin runs a builtin command: whether it started a command, and
-// whether it shows the next prompt itself.
-type builtin func(ctx context.Context, h sdk.Host, a term.Args, p Params, args []string) (started, skipPrompt bool, err error)
+// builtin runs a builtin command: its exit code, and whether it showed
+// the next prompt itself (the commands after it do not run).
+type builtin func(ctx context.Context, h sdk.Host, a term.Args, p Params, args []string) (code int, skipPrompt bool, err error)
 
 func (t *instance) builtins() map[string]builtin {
 	return map[string]builtin{
 		// cd [dir]: $HOME without one.
-		"cd": func(ctx context.Context, h sdk.Host, _ term.Args, p Params, args []string) (bool, bool, error) {
+		"cd": func(ctx context.Context, h sdk.Host, _ term.Args, _ Params, args []string) (int, bool, error) {
 			dir := ""
 			if len(args) > 0 {
 				dir = args[0]
 			}
-			return false, true, t.cd(ctx, h, p, dir)
+			ok, err := t.chdir(ctx, h, dir)
+			return status(ok), false, err
 		},
 		// history: the history.
-		"history": func(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ []string) (bool, bool, error) {
+		"history": func(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ []string) (int, bool, error) {
 			lines, err := readHistory(t.history(ctx, h, p))
 			if err != nil {
 				printError(ctx, h, err.Error())
@@ -1044,20 +833,20 @@ func (t *instance) builtins() map[string]builtin {
 				_, err = h.Call(ctx, "goda_term#ui#shell#_append", bufnr,
 					strings.Split(strings.Join(lines, "\n"), "\n"))
 			}
-			return false, false, err
+			return 0, false, err
 		},
 		// time command...: and how long it took.
-		// (Run by run(): of the command after it.)
-		"time": func(context.Context, sdk.Host, term.Args, Params, []string) (bool, bool, error) {
-			return false, false, nil
+		// (Run by interp.simple(): of the command after it.)
+		"time": func(context.Context, sdk.Host, term.Args, Params, []string) (int, bool, error) {
+			return 0, false, nil
 		},
 		// vim file: edited.
-		"vim": func(ctx context.Context, h sdk.Host, _ term.Args, p Params, args []string) (bool, bool, error) {
+		"vim": func(ctx context.Context, h sdk.Host, _ term.Args, p Params, args []string) (int, bool, error) {
 			if len(args) == 0 {
-				return false, false, nil
+				return 0, false, nil
 			}
 			if err := t.newCommandLine(ctx, h, p, ""); err != nil {
-				return false, true, err
+				return 0, true, err
 			}
 			_, cwd, _ := t.get()
 			path := args[0]
@@ -1065,17 +854,17 @@ func (t *instance) builtins() map[string]builtin {
 				path = filepath.Join(cwd, path)
 			}
 			if err := h.Cmd(ctx, "execute 'edit' fnameescape("+vimString(path)+")"); err != nil {
-				return false, true, err
+				return 0, true, err
 			}
-			return false, true, h.Cmd(ctx, "stopinsert")
+			return 0, true, h.Cmd(ctx, "stopinsert")
 		},
 		// with words...: the command lines start with them (none: no
 		// more).
-		"with": func(_ context.Context, _ sdk.Host, _ term.Args, _ Params, args []string) (bool, bool, error) {
+		"with": func(_ context.Context, _ sdk.Host, _ term.Args, _ Params, args []string) (int, bool, error) {
 			t.mu.Lock()
 			t.with = args
 			t.mu.Unlock()
-			return false, false, nil
+			return 0, false, nil
 		},
 	}
 }
@@ -1175,7 +964,7 @@ func (t *instance) actExecuteLine(ctx context.Context, h sdk.Host, a term.Args, 
 	}
 	// A quote not closed, or a backslash at the end: it goes on in
 	// the next line, as in a shell.
-	if bufnr, _, job := t.get(); job == nil && !info.NotLast && incomplete(line) {
+	if bufnr, _, job := t.get(); job == nil && !t.running() && !info.NotLast && incomplete(line) {
 		_, err := h.Call(ctx, "goda_term#ui#shell#_continue", bufnr)
 		return err
 	}
@@ -1185,8 +974,7 @@ func (t *instance) actExecuteLine(ctx context.Context, h sdk.Host, a term.Args, 
 			return err
 		}
 	}
-	_, err = t.execute(ctx, h, a, p, line)
-	return err
+	return t.execute(ctx, h, a, p, line)
 }
 
 // insert {str}: typed in the command running, or the command line.
@@ -1240,7 +1028,7 @@ func (t *instance) actHighlightCommandLine(ctx context.Context, h sdk.Host, _ te
 		return err
 	}
 	bufnr, cwd, job := t.get()
-	if req.Bufnr != bufnr || job != nil {
+	if req.Bufnr != bufnr || job != nil || t.running() {
 		return nil
 	}
 	home, _ := os.UserHomeDir()
@@ -1267,13 +1055,12 @@ func (t *instance) actRedraw(ctx context.Context, h sdk.Host, _ term.Args, p Par
 // send {str}: executed (noSaveHistory: not written in the history).
 func (t *instance) actSend(ctx context.Context, h sdk.Host, a term.Args, p Params, ap term.Params) error {
 	p.noSaveHistory, _ = ap["noSaveHistory"].(bool)
-	if _, _, job := t.get(); job == nil && !t.substituting() {
+	if _, _, job := t.get(); job == nil && !t.running() {
 		if err := t.newCommandLine(ctx, h, p, str(ap, "str")); err != nil {
 			return err
 		}
 	}
-	_, err := t.execute(ctx, h, a, p, str(ap, "str"))
-	return err
+	return t.execute(ctx, h, a, p, str(ap, "str"))
 }
 
 // setCommandLine {str}: the command line of a new prompt.
@@ -1283,15 +1070,18 @@ func (t *instance) actSetCommandLine(ctx context.Context, h sdk.Host, _ term.Arg
 
 // terminate: the command running ends (or a new prompt).
 func (t *instance) actTerminate(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ term.Params) error {
-	if _, _, job := t.get(); job != nil {
+	t.mu.Lock()
+	job, in := t.job, t.interp
+	t.mu.Unlock()
+	if job != nil {
+		if in != nil {
+			in.stop.Store(true)
+		}
 		return job.Close()
 	}
-	t.mu.Lock()
-	subst := t.subst
-	t.mu.Unlock()
-	if subst != nil {
-		// Its substitutions stop: it says so, and goes on.
-		subst.cancel()
+	if in != nil {
+		// The commands stop: they say so, and the next prompt.
+		in.cancel()
 		return nil
 	}
 	return t.newCommandLine(ctx, h, p, "")
