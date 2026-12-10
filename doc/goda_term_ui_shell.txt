@@ -29,8 +29,10 @@ Its 'filetype' is "goda-term-shell".
 The command line is not given to a shell: it is words with quotes and
 backslashes, leading NAME=value assignments, $VAR and ${VAR}, ~, globs,
 command substitutions ($(command), `command`), arithmetic expansions
-($((expression))), redirections and pipes.  A directory alone ("../",
-"./sub", "/tmp") is "cd" to it.
+($((expression))), redirections and pipes, and the compound commands
+"for", "while", "until", "if" and "{ ...; }" (|goda-term-ui-shell-script|).
+A directory alone ("../", "./sub", "/tmp") is "cd" to it.  No shell runs
+it (sh is not needed: it is the same on MS-Windows).
 In single quotes, a backslash is a character, as in a POSIX shell: a
 quote in a quoted word is written as 'don'\''t'.  Out of them, a
 character after a backslash is not expanded: "\$HOME" and "\~" are those
@@ -97,7 +99,41 @@ succeeded, "a || b" after it failed, "a; b" anyway ("cd" among them changes
 the directory of the next ones).  A command interrupted ("terminate") ends
 them.  Vim does not wait for them: the action returns when the first one
 starts.  The command line is one line of the history.  "&&", "||" or "|"
-at the end of a line goes on in the next one.
+at the end of a line goes on in the next one.  "! a" negates the exit
+code of a.
+
+						*goda-term-ui-shell-script*
+The compound commands of a shell, typed in lines or in one ("for n in a b;
+do echo $n; done"): >
+	s=.bak
+	for n in emacs fish; do
+	  d=~/.config/$n
+	  [ -L "$d" ] && rm "$d" && mv "$d$s" "$d" && echo "restored: $d"
+	done
+<
+	for {name} in {word}...; do {list}; done
+			{list} for each {word} (expanded when the loop
+			starts: variables, substitutions, globs), with the
+			variable {name} set to it.
+	while {list}; do {list}; done
+	until {list}; do {list}; done
+			The second {list} while (until) the first succeeds.
+	if {list}; then {list}; [elif {list}; then {list};]... [else
+	{list};] fi
+	{ {list}; }	{list}, as one command ("a || { b; c; }").
+"break [n]" and "continue [n]" end the loop (n loops), or go on with its
+next round.  A compound command not ended ("for ...; do" without "done")
+makes "executeLine" go to a new line, as a quote not closed.  The exit
+code of a command tested (in the condition of "if", "while" or "until", or
+after "!") is not printed when it fails.  "terminate" (<C-c>) ends the
+loop, with the commands after it.
+Not supported: "case", functions, "for" without "in", redirections and
+pipes of a compound command ("done > log", "done | sort"), and "&" (a
+command in the background).
+
+A line of assignments alone ("s=.bak") sets variables of the shell: those
+of the next commands and command lines, as $s, not in the environment of
+the commands (unless the variable is in that of Vim: "PATH=...:$PATH").
 
 A command line goes on in the lines under its prompt, as in a shell: a
 quote not closed, or a backslash at the end, makes "executeLine" go to a
@@ -114,6 +150,13 @@ The builtins:
 cd [{dir}]	Change the directory ($HOME without one, "-" the previous one):
 		that of Vim too (|chdir()|, |DirChanged|).
 history		Print the history.
+test {expression}, [ {expression} ]
+		Exit with 0 when {expression} is true, 1 when it is false
+		(2: an error), as test(1) does (in Go: on MS-Windows too):
+		"-e", "-f", "-d", "-L" (or "-h"), "-r", "-w", "-x" and "-s"
+		{file}; "-n" and "-z" {string}; "=" (or "=="), "!=", "-eq",
+		"-ne", "-lt", "-le", "-gt" and "-ge" between two arguments;
+		"!", "-a", "-o" and parentheses.
 time {command}	Run {command}, and print how long it took.
 vim {file}	Edit {file}.
 with [{word}...]
@@ -136,7 +179,8 @@ commandLineHighlights	(dict)
 		The highlights of the command line being typed, as
 		fast-syntax-highlighting makes them in zsh, by kind:
 		"command" (an executable of $PATH, or a path to one),
-		"builtin", "alias", "precommand" ("sudo", "env", ... before
+		"builtin" (and the reserved words: "for", "do", ...),
+		"alias", "precommand" ("sudo", "env", ... before
 		the command), "directory" (a path to one: "cd" to it),
 		"separator" ("&&", "||", ";" between the commands, and "|"),
 		"redirect" (">", "2>&1", ...: the file after it is not a
@@ -227,7 +271,7 @@ cd		{directory}: the shell goes there.
 executeLine	Execute the command line of the cursor (that of another
 		prompt: in a new prompt).  Typed in the command running, if
 		any.  With a quote not closed, or a backslash, "&&" or "||" at
-		the end: a new line of it.
+		the end, or a compound command not ended: a new line of it.
 insert		{str}: typed in the command running, or in a new prompt.
 nextPrompt	The cursor goes to the next prompt.
 pastePrompt	The command line of the cursor, in a new prompt.
@@ -241,7 +285,8 @@ send		{str}: executed.  With {noSaveHistory} (v:true), it is not
 		      \ #{str: 'cat ' .. file, noSaveHistory: v:true})
 <
 setCommandLine	{str}: the command line of a new prompt.
-terminate	End the command running (or its command substitutions).
+terminate	End the command running (or its command substitutions), and
+		the commands after it (a loop).
 
 ==============================================================================
 VARIABLES                                        *goda-term-ui-shell-variables*

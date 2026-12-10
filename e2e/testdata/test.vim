@@ -433,6 +433,42 @@ function! s:shell() abort
     call s:wait('len(s:cl_highlights(line("$"))) == 5')
     call s:check('list highlight', s:cl_highlights(line('$')),
           \ [[3, 4, 'Function'], [10, 2, 'Operator'], [13, 6, 'Error'], [19, 1, 'Operator'], [21, 3, 'Function']])
+
+    " Compound commands, typed in lines (one goes on until it ends), with
+    " variables of the shell: "a" is restored, "b" is not a link.
+    let conf = dir . '/conf'
+    call mkdir(conf . '/a.bak', 'p')
+    call mkdir(conf . '/b')
+    call writefile([], conf . '/a.bak/kept')
+    call system('ln -s a.bak ' . shellescape(conf . '/a'))
+    call goda_term#ui#do_action('setCommandLine', #{str: 's=.bak'})
+    call goda_term#ui#do_action('executeLine')
+    call s:wait('getline("$") ==# "% "')
+    call goda_term#ui#do_action('setCommandLine', #{str: 'for n in a b; do'})
+    call goda_term#ui#do_action('executeLine')
+    call s:check('for continued', getline(line('$') - 1, '$'), ['% for n in a b; do', ''])
+    call feedkeys('Ad=' . conf . "/$n\<Esc>", 'xt')
+    call goda_term#ui#do_action('executeLine')
+    call feedkeys("A[ -L \"$d\" ] && rm \"$d\" && mv \"$d$s\" \"$d\" && echo \"restored: $d\"\<Esc>", 'xt')
+    call goda_term#ui#do_action('executeLine')
+    call feedkeys("Adone\<Esc>", 'xt')
+    call goda_term#ui#do_action('executeLine')
+    call s:wait('getline("$") ==# "% " && index(getline(1, "$"), "restored: ' . conf . '/a") >= 0')
+    call s:check('for', [isdirectory(conf . '/a') && getftype(conf . '/a') ==# 'dir',
+          \ filereadable(conf . '/a/kept'), isdirectory(conf . '/a.bak'),
+          \ index(getline(1, '$'), 'restored: ' . conf . '/b')], [1, 1, 0, -1])
+    " A loop stopped: the commands after it do not run.
+    call goda_term#ui#do_action('send', #{str: 'while true; do sleep 0.1; done; echo after-loop'})
+    sleep 300m
+    call goda_term#ui#do_action('terminate')
+    call s:wait('getline("$") ==# "% "')
+    sleep 200m
+    call s:check('loop terminated', index(getline(1, '$'), 'after-loop'), -1)
+    " if: its condition fails quietly.
+    call goda_term#ui#do_action('send', #{str: 'if false; then echo yes; else echo no; fi'})
+    call s:wait('getline("$") ==# "% " && index(getline(1, "$"), "no") >= 0')
+    call s:check('if', getline(line('$') - 3, '$'),
+          \ ['% if false; then echo yes; else echo no; fi', 'no', '| user', '% '])
     call goda_term#ui#do_action('setCommandLine', #{str: ''})
   endif
 

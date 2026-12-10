@@ -25,8 +25,9 @@ var errSubstList = errors.New(`only one command (or a pipe) can be in "$(...)"`)
 func noSubst(string) (string, error) { return "", nil }
 
 // substituter runs the substitutions of a command line, in the directory
-// of the shell, with environ.
-func (t *instance) substituter(ctx context.Context, h sdk.Host, p Params, environ map[string]string) substFunc {
+// of the shell, with the variables of lookup, and environ (the
+// environment of their commands).
+func (t *instance) substituter(ctx context.Context, h sdk.Host, p Params, lookup, environ map[string]string) substFunc {
 	var subst substFunc
 	subst = func(line string) (string, error) {
 		_, cwd, _ := t.get()
@@ -41,7 +42,7 @@ func (t *instance) substituter(ctx context.Context, h sdk.Host, p Params, enviro
 			return "", fmt.Errorf("%w: $(%s)", errSubstList, line)
 		}
 		// Its substitutions in it run first.
-		stages, err := t.parse(cwd, p, items[0].line, environ, subst)
+		stages, err := t.parse(cwd, p, items[0].line, lookup, subst)
 		if err != nil {
 			return "", err
 		}

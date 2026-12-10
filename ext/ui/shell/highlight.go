@@ -136,7 +136,8 @@ func (st *hlState) span(w hlWord, raw string, env hlEnv) (hlSpan, bool) {
 }
 
 // commandSpan is the span of the word w where a command is: an
-// assignment, an option of the precommand, or the command.
+// assignment, an option of the precommand, a reserved word ("if", "do"),
+// or the command.
 func (st *hlState) commandSpan(w hlWord, raw string, env hlEnv) (hlSpan, bool) {
 	switch {
 	case assignment.MatchString(raw):
@@ -145,6 +146,12 @@ func (st *hlState) commandSpan(w hlWord, raw string, env hlEnv) (hlSpan, bool) {
 	case st.pre != "" && strings.HasPrefix(raw, "-"):
 		st.skip = st.pre == "sudo" && slices.Contains(sudoArgOptions, raw)
 		return hlSpan{w.start, w.end, "option"}, true
+	}
+	if w.simple && reserved[w.text] && w.text != "in" {
+		// A reserved word: a command after those that start a list.
+		st.pre = ""
+		st.command = !slices.Contains([]string{"for", "done", "fi", "}"}, w.text)
+		return hlSpan{w.start, w.end, "builtin"}, true
 	}
 	kind := env.commandKind(w)
 	st.pre = ""

@@ -1,9 +1,9 @@
 // Package shell is the UI "shell" of ddt-ui-shell: a buffer with a prompt,
 // where each command line runs in a pseudo terminal of its own, and its
 // output (with the ANSI colors) is written in the buffer. The command line
-// is not given to a shell: there are builtins (cd, history, time, vim,
-// with), aliases, and the expansions of parse.go; its commands run one
-// after another (script.go), by interp.go.
+// is not given to a shell: there are builtins (cd, history, test, time,
+// vim, with), aliases, the expansions of parse.go, and the compound
+// commands of script.go, run by interp.go.
 package shell
 
 import (
@@ -121,6 +121,18 @@ type instance struct {
 	with  []string
 	// interp runs the commands of the command line, nil when none.
 	interp *interp
+	// vars are the variables of the shell ("name=value" alone).
+	vars map[string]string
+}
+
+// setVar sets the variable name of the shell.
+func (t *instance) setVar(name, value string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.vars == nil {
+		t.vars = map[string]string{}
+	}
+	t.vars[name] = value
 }
 
 // running: the commands of a command line run.
@@ -467,13 +479,30 @@ func (t *instance) execute(ctx context.Context, h sdk.Host, a term.Args, p Param
 }
 
 // firstCommand is the name of the first command of the script, "" when it
-// cannot be parsed (its substitutions do not run).
+// cannot be parsed (its substitutions do not run). That of a compound
+// command is its reserved word.
 func (t *instance) firstCommand(cwd string, p Params, script *listNode, environ map[string]string) string {
-	n := script.items[0].pipes[0].cmd.(*simpleNode)
-	if cls, err := t.parse(cwd, p, n.line, environ, noSubst); err == nil && len(cls[0].args) > 0 {
-		return cls[0].args[0]
+	switch n := script.items[0].pipes[0].cmd.(type) {
+	case *simpleNode:
+		lookup := maps.Clone(environ)
+		t.mu.Lock()
+		maps.Copy(lookup, t.vars)
+		t.mu.Unlock()
+		if cls, err := t.parse(cwd, p, n.line, lookup, noSubst); err == nil && len(cls[0].args) > 0 {
+			return cls[0].args[0]
+		}
+		return ""
+	case *forNode:
+		return "for"
+	case *whileNode:
+		if n.until {
+			return "until"
+		}
+		return "while"
+	case *ifNode:
+		return "if"
 	}
-	return ""
+	return "{"
 }
 
 // parse is the command line line: its commands (several in a pipe), their
@@ -577,7 +606,7 @@ func findCommands(ctx context.Context, h sdk.Host, stages []parsed) (paths []str
 // code: it did not start (said already).
 func (t *instance) start(ctx context.Context, h sdk.Host, in *interp, stages []parsed, paths []string) (code int, err error) {
 	bufnr, cwd, _ := t.get()
-	p, environ := in.p, in.environ
+	p, environ := in.p, in.exported()
 	ps := make([]pty.Stage, len(stages))
 	for i, c := range stages {
 		files, closeFiles, err := openRedirections(c.redirs)
@@ -637,7 +666,8 @@ func status(ok bool) int {
 // the line promptLine.
 func (t *instance) output(h sdk.Host, p Params, in *interp, j *pty.Pty, bufnr, promptLine int) {
 	ctx := context.Background()
-	o := &outputWriter{t: t, h: h, p: p, in: in, j: j, bufnr: bufnr, promptLine: promptLine, r: newRenderer()}
+	o := &outputWriter{t: t, h: h, p: p, in: in, quiet: in.quiet > 0, j: j, bufnr: bufnr,
+		promptLine: promptLine, r: newRenderer()}
 	var err error
 	if o.password, err = regexp.Compile(p.PasswordPattern); err != nil {
 		printError(ctx, h, "passwordPattern: "+err.Error())
@@ -691,8 +721,10 @@ type outputWriter struct {
 	t *instance
 	h sdk.Host
 	p Params
-	// in runs the commands, j among them.
+	// in runs the commands, j among them; quiet: its exit code is tested
+	// (not said).
 	in         *interp
+	quiet      bool
 	j          *pty.Pty
 	bufnr      int
 	promptLine int
@@ -763,7 +795,7 @@ func (o *outputWriter) end(ctx context.Context) {
 	}
 	t.mu.Unlock()
 	o.j.Close()
-	if mine && code != 0 {
+	if mine && code != 0 && !o.quiet {
 		_, _ = h.Call(ctx, "goda_term#ui#shell#_message", o.bufnr, fmt.Sprintf("goda-term: exit %d", code))
 	}
 	select {
@@ -835,6 +867,10 @@ func (t *instance) builtins() map[string]builtin {
 			}
 			return 0, false, err
 		},
+		// test expr, [ expr ]: whether expr is true (as test(1), in Go for
+		// Windows).
+		"test": t.test("test"),
+		"[":    t.test("["),
 		// time command...: and how long it took.
 		// (Run by interp.simple(): of the command after it.)
 		"time": func(context.Context, sdk.Host, term.Args, Params, []string) (int, bool, error) {
@@ -866,6 +902,27 @@ func (t *instance) builtins() map[string]builtin {
 			t.mu.Unlock()
 			return 0, false, nil
 		},
+	}
+}
+
+// test is the builtin test (name "test" or "["): its exit code is 0 when
+// the expression is true, 1 when it is false, 2 when it is wrong.
+func (t *instance) test(name string) builtin {
+	return func(ctx context.Context, h sdk.Host, _ term.Args, _ Params, args []string) (int, bool, error) {
+		if name == "[" {
+			if len(args) == 0 || args[len(args)-1] != "]" {
+				printError(ctx, h, `[: "]" is missing`)
+				return 2, false, nil
+			}
+			args = args[:len(args)-1]
+		}
+		_, cwd, _ := t.get()
+		ok, err := evalTest(cwd, args)
+		if err != nil {
+			printError(ctx, h, err.Error())
+			return 2, false, nil
+		}
+		return status(ok), false, nil
 	}
 }
 
@@ -1037,6 +1094,7 @@ func (t *instance) actHighlightCommandLine(ctx context.Context, h sdk.Host, _ te
 	for name := range t.builtins() {
 		env.builtins[name] = true
 	}
+	env.builtins["break"], env.builtins["continue"] = true, true
 	spans := commandLineSpans(req.Lines, req.Lnum, req.Col, env, p.CommandLineHighlights)
 	_, err := h.Call(ctx, "goda_term#ui#shell#_highlight_command_line", bufnr, req.Changedtick, req.Lnum, spans)
 	return err

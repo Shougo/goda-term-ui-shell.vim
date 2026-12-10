@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,8 +37,15 @@ type interp struct {
 	readyOnce sync.Once
 	// jobDone is the exit code of the command started, when it ends.
 	jobDone chan int
-	// ctl is what ends the commands running.
-	ctl control
+	// quiet: the exit code of the commands is tested (by "if", "while" or
+	// "!"): their failure is not said.
+	quiet int
+	// ctl is what ends the commands running: break or continue (of levels
+	// loops), or all of them.
+	ctl    control
+	levels int
+	// loops is how many loops run (the levels of break and continue).
+	loops int
 }
 
 // control is what ends the commands running.
@@ -44,7 +53,8 @@ type control int
 
 const (
 	ctlNone control = iota
-	// ctlAbort: all of them.
+	ctlBreak
+	ctlContinue
 	ctlAbort
 )
 
@@ -86,7 +96,7 @@ func (in *interp) run(script *listNode) {
 	}
 }
 
-// stopped: the commands are stopped.
+// stopped: the commands are stopped (or ended by break or continue).
 func (in *interp) stopped() bool {
 	if in.ctl == ctlNone && (in.ctx.Err() != nil || in.stop.Load()) {
 		in.ctl = ctlAbort
@@ -132,15 +142,176 @@ func (in *interp) andOr(ao *andOrNode) int {
 }
 
 func (in *interp) pipe(pn *pipeNode) int {
-	return in.command(pn.cmd)
+	if !pn.neg {
+		return in.command(pn.cmd)
+	}
+	in.quiet++
+	code := in.command(pn.cmd)
+	in.quiet--
+	return status(code != 0)
 }
 
 func (in *interp) command(n scriptNode) int {
 	switch n := n.(type) {
 	case *simpleNode:
 		return in.simple(n.line)
+	case *groupNode:
+		return in.list(n.body)
+	case *ifNode:
+		return in.ifCmd(n)
+	case *whileNode:
+		return in.whileCmd(n)
+	case *forNode:
+		return in.forCmd(n)
 	}
 	panic(fmt.Sprintf("goda-term: unknown node %T", n))
+}
+
+// cond runs the condition l: whether it succeeded.
+func (in *interp) cond(l *listNode) bool {
+	in.quiet++
+	defer func() { in.quiet-- }()
+	return in.list(l) == 0
+}
+
+func (in *interp) ifCmd(n *ifNode) int {
+	for i, c := range n.conds {
+		ok := in.cond(c)
+		if in.stopped() {
+			return 1
+		}
+		if ok {
+			return in.list(n.bodies[i])
+		}
+	}
+	if n.els != nil {
+		return in.list(n.els)
+	}
+	return 0
+}
+
+func (in *interp) whileCmd(n *whileNode) int {
+	in.loops++
+	defer func() { in.loops-- }()
+	code := 0
+	for !in.stopped() {
+		ok := in.cond(n.cond)
+		if in.loopEnd() || ok == n.until {
+			break
+		}
+		code = in.list(n.body)
+		if in.loopEnd() {
+			break
+		}
+	}
+	return code
+}
+
+func (in *interp) forCmd(n *forNode) int {
+	words, err := in.words(n.words)
+	if err != nil {
+		in.printError(err.Error())
+		return 1
+	}
+	in.loops++
+	defer func() { in.loops-- }()
+	code := 0
+	for _, w := range words {
+		if in.stopped() {
+			break
+		}
+		in.t.setVar(n.name, w)
+		code = in.list(n.body)
+		if in.loopEnd() {
+			break
+		}
+	}
+	return code
+}
+
+// words is the words of "for", expanded.
+func (in *interp) words(words []string) ([]string, error) {
+	if len(words) == 0 {
+		return nil, nil
+	}
+	_, cwd, _ := in.t.get()
+	line := "for"
+	for _, w := range words {
+		line += " " + w
+	}
+	// (As the words of a command, "for": no assignments.)
+	cl, err := parseCommandLine(cwd, line, mapLookup(in.lookup()), in.substituter())
+	if err != nil {
+		return nil, err
+	}
+	if len(cl.redirs) > 0 {
+		return nil, fmt.Errorf("a redirection in the words of for: %s", line)
+	}
+	return cl.args[1:], nil
+}
+
+// loopEnd: the loop that runs ends after its body (break, or what ends
+// more than it); a continue of it goes on with the next.
+func (in *interp) loopEnd() bool {
+	switch in.ctl {
+	case ctlNone:
+		return false
+	case ctlBreak, ctlContinue:
+		if in.levels--; in.levels > 0 {
+			return true
+		}
+		end := in.ctl == ctlBreak
+		in.ctl = ctlNone
+		return end
+	}
+	return true
+}
+
+// loopControl runs "break [n]" and "continue [n]".
+func (in *interp) loopControl(cmd string, args []string) int {
+	n := 1
+	if len(args) > 0 {
+		var err error
+		if n, err = strconv.Atoi(args[0]); err != nil || n < 1 || len(args) > 1 {
+			in.printError(cmd + ": bad arguments")
+			return 1
+		}
+	}
+	if in.loops == 0 {
+		in.printError(cmd + ": not in a loop")
+		return 1
+	}
+	in.ctl, in.levels = ctlBreak, min(n, in.loops)
+	if cmd == "continue" {
+		in.ctl = ctlContinue
+	}
+	return 0
+}
+
+func (in *interp) printError(msg string) { printError(context.Background(), in.h, msg) }
+
+// lookup is the variables of the commands: those of the shell, over the
+// environment.
+func (in *interp) lookup() map[string]string {
+	m := maps.Clone(in.environ)
+	in.t.mu.Lock()
+	maps.Copy(m, in.t.vars)
+	in.t.mu.Unlock()
+	return m
+}
+
+// exported is the environment of the commands: that of Vim, with the
+// values the shell gave to its variables.
+func (in *interp) exported() map[string]string {
+	m := maps.Clone(in.environ)
+	in.t.mu.Lock()
+	for k, v := range in.t.vars {
+		if _, ok := m[k]; ok {
+			m[k] = v
+		}
+	}
+	in.t.mu.Unlock()
+	return m
 }
 
 func mapLookup(m map[string]string) func(string) (string, bool) {
@@ -153,7 +324,7 @@ func mapLookup(m map[string]string) func(string) (string, bool) {
 // substituter runs the substitutions of the commands, until they are
 // stopped.
 func (in *interp) substituter() substFunc {
-	return in.t.substituter(in.ctx, in.h, in.p, in.environ)
+	return in.t.substituter(in.ctx, in.h, in.p, in.lookup(), in.exported())
 }
 
 // simple runs the simple command (or pipe) line: its exit code.
@@ -168,7 +339,8 @@ func (in *interp) simple(line string) int {
 		hasSubst = true
 		return "", nil
 	}
-	stages, err := t.parse(cwd, in.p, line, in.environ, look)
+	lookup := in.lookup()
+	stages, err := t.parse(cwd, in.p, line, lookup, look)
 	if err == nil && len(stages[0].args) > 0 && stages[0].args[0] == "time" {
 		start := time.Now()
 		code := in.simple(timedLine(line, stages[0].args[1:]))
@@ -186,7 +358,7 @@ func (in *interp) simple(line string) int {
 			in.ctl = ctlAbort
 			return 1
 		}
-		stages, err = t.parse(cwd, in.p, line, in.environ, in.substituter())
+		stages, err = t.parse(cwd, in.p, line, lookup, in.substituter())
 		if in.stopped() {
 			return 130
 		}
@@ -204,6 +376,13 @@ func (in *interp) stages(line string, stages []parsed, err error) int {
 		return 1
 	}
 	if len(stages[0].args) == 0 {
+		if c := stages[0]; len(stages) == 1 && len(c.redirs) == 0 && len(c.env) > 0 {
+			// Assignments alone: variables of the shell.
+			for k, v := range c.env {
+				t.setVar(k, v)
+			}
+			return 0
+		}
 		return 1
 	}
 	if msg := t.checkStages(stages); msg != "" {
@@ -211,6 +390,9 @@ func (in *interp) stages(line string, stages []parsed, err error) int {
 		return 1
 	}
 	cmd, args := stages[0].args[0], stages[0].args[1:]
+	if cmd == "break" || cmd == "continue" {
+		return in.loopControl(cmd, args)
+	}
 	if b, found := t.builtins()[cmd]; found {
 		code, skipPrompt, err := b(ctx, h, in.a, in.p, args)
 		if err != nil {

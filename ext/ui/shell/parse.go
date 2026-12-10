@@ -113,8 +113,13 @@ var (
 )
 
 // incomplete: input goes on in the next line, as in a shell: a quote or a
-// "$(" is not closed, or it ends with a backslash, "&&" or "||".
+// "$(" is not closed, it ends with a backslash, "&&" or "||", or a
+// compound command is not ended.
 func incomplete(input string) bool {
+	// A compound command not ended ("for ...; do" without "done").
+	if _, err := parseScript(input); errors.Is(err, errIncomplete) {
+		return true
+	}
 	items, open, err := scanList(input)
 	if err != nil {
 		return unclosed(err)

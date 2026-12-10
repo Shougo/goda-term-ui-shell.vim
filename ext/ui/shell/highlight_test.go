@@ -89,6 +89,14 @@ func TestHighlightSpans(t *testing.T) {
 			"-x:option", "# it's file:comment", "#x:comment", "mycmd:command"},
 		"mycmd a#b |\n  nocmd": {"mycmd:command", "|:separator", "nocmd:unknown"},
 		"mycmd '#a' \\#b":      {"mycmd:command", "'#a':singleQuote", `\#:escape`},
+		// Reserved words where a command is.
+		"for f in file; do mycmd $f; done": {"for:builtin", "file:path", ";:separator", "do:builtin",
+			"mycmd:command", ";:separator", "done:builtin", "$f:variable"},
+		"if ! nocmd; then mycmd done; else { mycmd; }; fi": {"if:builtin", "!:builtin", "nocmd:unknown",
+			";:separator", "then:builtin", "mycmd:command", ";:separator", "else:builtin", "{:builtin",
+			"mycmd:command", ";:separator", "}:builtin", ";:separator", "fi:builtin"},
+		"while mycmd\ndo x=1\ndone": {"while:builtin", "mycmd:command", "do:builtin", "x=:assignment",
+			"done:builtin"},
 	} {
 		if got := kinds(line, env); !reflect.DeepEqual(got, want) {
 			t.Errorf("%q:\n got %q\nwant %q", line, got, want)
