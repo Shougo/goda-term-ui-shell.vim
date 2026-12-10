@@ -443,7 +443,8 @@ func (t *instance) execute(ctx context.Context, h sdk.Host, a term.Args, p Param
 	if v, err := h.Call(ctx, "environ"); err == nil {
 		_ = sdk.Decode(v, &environ)
 	}
-	if cls, err := t.parse(cwd, p, items[0].line, environ); err == nil && len(cls[0].args) > 0 &&
+	// (Its substitutions run with it, not to be written in the history.)
+	if cls, err := t.parse(cwd, p, items[0].line, environ, noSubst); err == nil && len(cls[0].args) > 0 &&
 		!p.noSaveHistory && !slices.Contains(p.NoSaveHistoryCommands, cls[0].args[0]) {
 		t.appendHistory(ctx, h, p, commandLine)
 	}
@@ -503,13 +504,14 @@ func (t *instance) next(code int) (string, bool) {
 }
 
 // parse is the command line line: its commands (several in a pipe), their
-// aliases expanded.
-func (t *instance) parse(cwd string, p Params, line string, environ map[string]string) ([]parsed, error) {
+// aliases expanded; subst runs its command substitutions.
+func (t *instance) parse(cwd string, p Params, line string, environ map[string]string,
+	subst substFunc) ([]parsed, error) {
 	getenv := func(k string) (string, bool) {
 		v, ok := environ[k]
 		return v, ok
 	}
-	stages, err := parsePipeline(cwd, line, getenv)
+	stages, err := parsePipeline(cwd, line, getenv, subst)
 	if err != nil {
 		return nil, err
 	}
@@ -524,13 +526,16 @@ func (t *instance) parse(cwd string, p Params, line string, environ map[string]s
 			continue
 		}
 		// An alias may be a pipe: the assignments go to its first command,
-		// the words and the redirections (after its own) to its last.
-		as, err := parsePipeline(cwd, strings.TrimSpace(alias+" "+strings.Join(cl.args[1:], " ")), getenv)
+		// the words and the redirections (after its own) to its last. (The
+		// words are expanded already: not parsed again, not to run the
+		// output of a substitution.)
+		as, err := parsePipeline(cwd, alias, getenv, subst)
 		if err != nil {
 			return nil, err
 		}
 		maps.Copy(as[0].env, cl.env)
 		last := &as[len(as)-1]
+		last.args = append(last.args, cl.args[1:]...)
 		last.redirs = append(last.redirs, cl.redirs...)
 		out = append(out, as...)
 	}
@@ -550,7 +555,16 @@ func (t *instance) run(ctx context.Context, h sdk.Host, a term.Args, p Params, l
 		}
 		return false, code, t.newCommandLine(ctx, h, p, "")
 	}
-	stages, err := t.parse(cwd, p, line, environ)
+	// "time" first: the substitutions of the command after it run once,
+	// with it.
+	if stages, err := t.parse(cwd, p, line, environ, noSubst); err == nil &&
+		len(stages[0].args) > 0 && stages[0].args[0] == "time" {
+		t.mu.Lock()
+		t.startTime = time.Now()
+		t.mu.Unlock()
+		return t.run(ctx, h, a, p, timedLine(line, stages[0].args[1:]), environ, inList)
+	}
+	stages, err := t.parse(cwd, p, line, environ, t.substituter(ctx, h, p, environ))
 	if err != nil || len(stages[0].args) == 0 {
 		if err != nil {
 			printError(ctx, h, err.Error())
@@ -558,13 +572,6 @@ func (t *instance) run(ctx context.Context, h sdk.Host, a term.Args, p Params, l
 		return done(1)
 	}
 	cl := stages[0]
-	cmd, args := cl.args[0], cl.args[1:]
-	if cmd == "time" {
-		t.mu.Lock()
-		t.startTime = time.Now()
-		t.mu.Unlock()
-		return t.run(ctx, h, a, p, timedLine(line, args), environ, inList)
-	}
 	if msg := t.checkStages(stages); msg != "" {
 		printError(ctx, h, msg)
 		return done(1)

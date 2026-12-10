@@ -202,6 +202,12 @@ function! s:shell() abort
     " An alias, an error, and one that is not there.
     call goda_term#ui#do_action('send', #{str: 'greet'})
     call s:wait('index(getline(1, "$"), "aliased") >= 0 && getline("$") ==# "% "')
+    " Command substitutions: their output in the words, split out of quotes
+    " (in those of an alias too).
+    call goda_term#ui#do_action('send', #{str: "printf '<%s>' \"$(printf 'a  b')\" $(printf 'c  d') && echo"})
+    call s:wait('index(getline(1, "$"), "<a  b><c><d>") >= 0 && getline("$") ==# "% "')
+    call goda_term#ui#do_action('send', #{str: "greet $(echo x | tr x y)"})
+    call s:wait('index(getline(1, "$"), "aliased y") >= 0 && getline("$") ==# "% "')
     call goda_term#ui#do_action('send', #{str: 'false'})
     call s:wait('index(getline(1, "$"), "goda-term: exit 1") >= 0 && getline("$") ==# "% "')
     " Nothing written: the next prompt where its output would be.

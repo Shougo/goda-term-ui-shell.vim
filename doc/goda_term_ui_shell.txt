@@ -27,9 +27,9 @@ with its ANSI colors, is written in the buffer.
 Its 'filetype' is "goda-term-shell".
 
 The command line is not given to a shell: it is words with quotes and
-backslashes, leading NAME=value assignments, $VAR and ${VAR}, ~ and globs,
-redirections and pipes.  A directory alone ("../", "./sub", "/tmp") is "cd"
-to it.
+backslashes, leading NAME=value assignments, $VAR and ${VAR}, ~, globs,
+command substitutions ($(command)), redirections and pipes.  A directory
+alone ("../", "./sub", "/tmp") is "cd" to it.
 In single quotes, a backslash is a character, as in a POSIX shell: a
 quote in a quoted word is written as 'don'\''t'.  Out of them, a
 character after a backslash is not expanded: "\$HOME" and "\~" are those
@@ -39,6 +39,19 @@ files whose names start with "[x]".
 The value of an assignment is expanded as in a shell: its variables, and
 "~" at its start or after a ":" (PATH=~/bin:~/go/bin); not its globs, and
 it is one word ("A= cmd" runs cmd with A empty).
+
+A command substitution "$({command})", out of quotes or in double quotes,
+is the output of {command}, its new lines at the end removed: >
+	awk '/^Pss:/ {s += $2} END {print s}' /proc/$(pgrep -n vim)/smaps
+<
+{command} is a command or a pipe, with its assignments, redirections and
+substitutions, run before the command it is in, in the directory of the
+shell, without a terminal (its input is empty); Vim waits for it.  Its
+error goes to the messages; its exit code is not looked at, but a command
+not found is an error.  Out of quotes, its output is split into words at
+the spaces, tabs and new lines (an empty one is no word); it is no glob
+and is not expanded again.  Not supported: `{command}`, $((...)), a
+builtin, and commands one after another ("a; b") in it.
 
 The redirections of a command, done left to right as in a shell:
 	< {file}	The input from {file}.
@@ -117,9 +130,9 @@ commandLineHighlights	(dict)
 		"redirect" (">", "2>&1", ...: the file after it is not a
 		command),
 		"unknown" (none of these), "option", "assignment" (NAME= of
-		NAME=value), "singleQuote", "doubleQuote", "variable",
-		"escape", "glob", "path" (one that exists), "comment".  A
-		kind of "" is not highlighted.
+		NAME=value), "singleQuote", "doubleQuote", "variable" (and
+		$(...)), "escape", "glob", "path" (one that exists),
+		"comment".  A kind of "" is not highlighted.
 		Default: >vim
 		#{alias: 'Function', assignment: 'Identifier',
 		\ builtin: 'Statement', command: 'Function',

@@ -11,8 +11,8 @@ import (
 )
 
 // The command line, as ddt-ui-shell parses it: words with quotes and
-// backslashes, leading NAME=value assignments, $VAR and ${VAR}, ~, and
-// globs; and commands one after another with "&&", "||", ";" and new
+// backslashes, leading NAME=value assignments, $VAR and ${VAR}, ~, globs,
+// and command substitutions ("$(cmd)"); and commands one after another with "&&", "||", ";" and new
 // lines, and in pipes ("|"); "#" at the start of a word is a comment, to
 // the end of its line. Each command is run directly, not by a shell. Its
 // redirections are "<", ">", ">>" with a file, and ">&" with a descriptor,
@@ -26,9 +26,12 @@ const (
 	quoteDouble
 )
 
+// segment is a part of a word: text, quoted or not; with subst, text is
+// the command of a substitution ("$(text)").
 type segment struct {
 	text  string
 	quote quoteKind
+	subst bool
 }
 
 type token struct {
@@ -98,17 +101,20 @@ func redirectAt(s string, i int) (redirection, int, error) {
 
 var (
 	errUnclosedQuote = errors.New("unclosed quote")
+	// errUnclosedSubst: "$(" without its ")".
+	errUnclosedSubst = errors.New("unclosed $(")
+	errArithmetic    = errors.New("arithmetic expansion $((...)) is not supported")
 	// errSeveralLines: a new line out of quotes in one command (splitList
 	// has made the commands of the lines).
 	errSeveralLines = errors.New("several command lines: one at a time")
 )
 
-// incomplete: input goes on in the next line, as in a shell: a quote is
-// not closed, or it ends with a backslash, "&&" or "||".
+// incomplete: input goes on in the next line, as in a shell: a quote or a
+// "$(" is not closed, or it ends with a backslash, "&&" or "||".
 func incomplete(input string) bool {
 	items, open, err := scanList(input)
 	if err != nil {
-		return errors.Is(err, errUnclosedQuote)
+		return unclosed(err)
 	}
 	if open {
 		return true
@@ -118,8 +124,62 @@ func incomplete(input string) bool {
 	}
 	toks, trailing, err := scanTokens(items[len(items)-1].line)
 	// "|" at the end goes on too, as "&&" does.
-	return trailing || errors.Is(err, errUnclosedQuote) ||
+	return trailing || unclosed(err) ||
 		err == nil && len(toks) > 0 && toks[len(toks)-1].op == "|"
+}
+
+// unclosed: err is a quote or a "$(" not closed.
+func unclosed(err error) bool {
+	return errors.Is(err, errUnclosedQuote) || errors.Is(err, errUnclosedSubst)
+}
+
+// substEnd is the index after the ")" of the "$(" at i of s, or -1 when
+// it is not closed. Its quotes, backslashes and parentheses are skipped as
+// a shell does ("$(echo ')')").
+func substEnd(s string, i int) int {
+	depth := 0
+	for j := i + 1; j < len(s); j++ {
+		switch s[j] {
+		case '\\':
+			j++
+		case '\'':
+			k := strings.IndexByte(s[j+1:], '\'')
+			if k < 0 {
+				return -1
+			}
+			j += k + 1
+		case '"':
+			if j = doubleEnd(s, j); j < 0 {
+				return -1
+			}
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				return j + 1
+			}
+		}
+	}
+	return -1
+}
+
+// doubleEnd is the index of the quote that closes the double quote at i
+// of s (with the substitutions in it), or -1.
+func doubleEnd(s string, i int) int {
+	for j := i + 1; j < len(s); j++ {
+		switch {
+		case s[j] == '\\':
+			j++
+		case s[j] == '"':
+			return j
+		case strings.HasPrefix(s[j:], "$("):
+			if j = substEnd(s, j); j < 0 {
+				return -1
+			}
+			j--
+		}
+	}
+	return -1
 }
 
 // listItem is a command of a command line, and the operator before it
@@ -151,6 +211,16 @@ func scanList(input string) (items []listItem, open bool, err error) {
 	var q listQuote
 	for i := 0; i < len(l.input); i++ {
 		c := l.input[i]
+		if !q.esc && q.st != listSingle && strings.HasPrefix(l.input[i:], "$(") {
+			// A substitution: its operators are its own.
+			end := substEnd(l.input, i)
+			if end < 0 {
+				return l.items, false, errUnclosedSubst
+			}
+			l.pipe = false
+			i = end - 1
+			continue
+		}
 		if !q.out(c) {
 			continue
 		}
@@ -317,6 +387,12 @@ func scanTokens(input string) (result []token, trailing bool, err error) {
 	t := tokenScanner{input: input}
 	var size int
 	for i := 0; i < len(input); i += size {
+		if (t.st == tokNormal || t.st == tokDouble) && strings.HasPrefix(input[i:], "$(") {
+			if size, err = t.substitution(i); err != nil {
+				return nil, false, err
+			}
+			continue
+		}
 		var c rune
 		c, size = utf8.DecodeRuneInString(input[i:])
 		switch t.st {
@@ -372,7 +448,7 @@ type tokenScanner struct {
 // flush ends the segment being read.
 func (t *tokenScanner) flush() {
 	if t.buf.Len() > 0 || t.force {
-		t.segs = append(t.segs, segment{t.buf.String(), t.quote})
+		t.segs = append(t.segs, segment{text: t.buf.String(), quote: t.quote})
 		t.buf.Reset()
 		t.force = false
 	}
@@ -383,7 +459,7 @@ func (t *tokenScanner) flush() {
 func (t *tokenScanner) literal(c rune) {
 	q := t.quote
 	t.flush()
-	t.segs = append(t.segs, segment{string(c), quoteSingle})
+	t.segs = append(t.segs, segment{text: string(c), quote: quoteSingle})
 	t.quote = q
 }
 
@@ -392,7 +468,11 @@ func (t *tokenScanner) push() {
 	t.flush()
 	var text strings.Builder
 	for _, s := range t.segs {
-		text.WriteString(s.text)
+		if s.subst {
+			text.WriteString("$(" + s.text + ")")
+		} else {
+			text.WriteString(s.text)
+		}
 	}
 	t.result = append(t.result, token{text: text.String(), segments: t.segs})
 	t.segs, t.quote, t.inToken, t.force = nil, quoteNone, false, false
@@ -435,6 +515,26 @@ func (t *tokenScanner) normal(i int, c rune, size int) (n int, err error) {
 		t.inToken = true
 	}
 	return size, nil
+}
+
+// substitution reads the "$(...)" at i, out of quotes or in double
+// quotes: n is its length.
+func (t *tokenScanner) substitution(i int) (n int, err error) {
+	end := substEnd(t.input, i)
+	if end < 0 {
+		return 0, errUnclosedSubst
+	}
+	if strings.HasPrefix(t.input[i:], "$((") {
+		return 0, errArithmetic
+	}
+	q := quoteNone
+	if t.st == tokDouble {
+		q = quoteDouble
+	}
+	t.flush()
+	t.segs = append(t.segs, segment{text: t.input[i+2 : end-1], quote: q, subst: true})
+	t.inToken = true
+	return end - i, nil
 }
 
 // redirect reads the redirection at i, with a word of one digit just
@@ -530,10 +630,31 @@ type parsed struct {
 	redirs []redirection
 }
 
+// substFunc is the output of the command line of a command substitution
+// ("$(cmd)"), as it is run.
+type substFunc func(commandLine string) (string, error)
+
+// errNoSubst: a command substitution where none can run.
+var errNoSubst = errors.New("command substitution is not available")
+
+// substitute is the output of the substitution of command by subst: its
+// new lines at the end removed, as a shell does.
+func substitute(subst substFunc, command string) (string, error) {
+	if subst == nil {
+		return "", errNoSubst
+	}
+	out, err := subst(command)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(out, "\r\n"), nil
+}
+
 // parseCommandLine parses input, one command, in the directory cwd;
-// getenv is the environment ($HOME for ~ too).
-func parseCommandLine(cwd, input string, getenv func(string) (string, bool)) (parsed, error) {
-	stages, err := parsePipeline(cwd, input, getenv)
+// getenv is the environment ($HOME for ~ too); subst runs its command
+// substitutions (nil: none can be).
+func parseCommandLine(cwd, input string, getenv func(string) (string, bool), subst substFunc) (parsed, error) {
+	stages, err := parsePipeline(cwd, input, getenv, subst)
 	if err != nil {
 		return parsed{}, err
 	}
@@ -545,7 +666,7 @@ func parseCommandLine(cwd, input string, getenv func(string) (string, bool)) (pa
 
 // parsePipeline parses input, its commands separated by "|", as
 // parseCommandLine.
-func parsePipeline(cwd, input string, getenv func(string) (string, bool)) ([]parsed, error) {
+func parsePipeline(cwd, input string, getenv func(string) (string, bool), subst substFunc) ([]parsed, error) {
 	toks, err := parseTokens(input)
 	if err != nil {
 		return nil, err
@@ -559,7 +680,7 @@ func parsePipeline(cwd, input string, getenv func(string) (string, bool)) ([]par
 		if i == start && (i < len(toks) || start > 0) {
 			return nil, errEmptyStage
 		}
-		c, err := parseCommand(cwd, toks[start:i], getenv)
+		c, err := parseCommand(cwd, toks[start:i], getenv, subst)
 		if err != nil {
 			return nil, err
 		}
@@ -570,8 +691,11 @@ func parsePipeline(cwd, input string, getenv func(string) (string, bool)) ([]par
 }
 
 // parseCommand parses the tokens of one command.
-func parseCommand(cwd string, toks []token, getenv func(string) (string, bool)) (parsed, error) {
-	env, n := parseAssignments(toks, getenv)
+func parseCommand(cwd string, toks []token, getenv func(string) (string, bool), subst substFunc) (parsed, error) {
+	env, n, err := parseAssignments(toks, getenv, subst)
+	if err != nil {
+		return parsed{}, err
+	}
 	lookup := func(name string) (string, bool) {
 		if v, ok := env[name]; ok {
 			return v, true
@@ -584,7 +708,11 @@ func parseCommand(cwd string, toks []token, getenv func(string) (string, bool)) 
 	for k := 0; k < len(rest); k++ {
 		t := rest[k]
 		if t.op == "" {
-			args = append(args, expandArg(cwd, t, lookup)...)
+			words, err := expandArg(cwd, t, lookup, subst)
+			if err != nil {
+				return parsed{}, err
+			}
+			args = append(args, words...)
 			continue
 		}
 		r := t.redir
@@ -593,7 +721,7 @@ func parseCommand(cwd string, toks []token, getenv func(string) (string, bool)) 
 				return parsed{}, fmt.Errorf("%w %q", errNoFile, t.text)
 			}
 			k++
-			path, err := redirectPath(cwd, rest[k], lookup)
+			path, err := redirectPath(cwd, rest[k], lookup, subst)
 			if err != nil {
 				return parsed{}, err
 			}
@@ -607,7 +735,7 @@ func parseCommand(cwd string, toks []token, getenv func(string) (string, bool)) 
 // parseAssignments is the NAME=value of the start of toks, and how many
 // tokens they are. The values are expanded (assignedValue()), with the
 // variables of getenv and of the assignments before.
-func parseAssignments(toks []token, getenv func(string) (string, bool)) (map[string]string, int) {
+func parseAssignments(toks []token, getenv func(string) (string, bool), subst substFunc) (map[string]string, int, error) {
 	env := map[string]string{}
 	lookup := func(name string) (string, bool) {
 		if v, ok := env[name]; ok {
@@ -623,19 +751,31 @@ func parseAssignments(toks []token, getenv func(string) (string, bool)) (map[str
 		}
 		// "A= cmd": A is empty, and cmd the command.
 		key, val := m[1], m[2]
-		env[key] = assignedValue(toks[i], len(toks[i].text)-len(val), lookup)
+		v, err := assignedValue(toks[i], len(toks[i].text)-len(val), lookup, subst)
+		if err != nil {
+			return nil, 0, err
+		}
+		env[key] = v
 	}
-	return env, i
+	return env, i, nil
 }
 
 // assignedValue is the value of a NAME=value, the word t without its
 // first skip bytes, as a shell gives it: the variables expanded but in
 // single quotes, and an unquoted "~" (alone or before "/") at its start or
-// after a ":" the home directory (PATH=~/bin:~/go/bin). No globs, no
-// splitting.
-func assignedValue(t token, skip int, lookup func(string) (string, bool)) string {
+// after a ":" the home directory (PATH=~/bin:~/go/bin), and the output
+// of its command substitutions. No globs, no splitting.
+func assignedValue(t token, skip int, lookup func(string) (string, bool), subst substFunc) (string, error) {
 	var b strings.Builder
 	for _, s := range t.segments {
+		if s.subst {
+			out, err := substitute(subst, s.text)
+			if err != nil {
+				return "", err
+			}
+			b.WriteString(out)
+			continue
+		}
 		text := s.text
 		n := min(skip, len(text))
 		text, skip = text[n:], skip-n
@@ -648,7 +788,7 @@ func assignedValue(t token, skip int, lookup func(string) (string, bool)) string
 			b.WriteString(expandVariables(expandTildes(text, b.Len() == 0, lookup), lookup))
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 // expandTildes is text with each "~" at its start (with start) or after a
@@ -679,8 +819,11 @@ func expandTildes(text string, start bool, lookup func(string) (string, bool)) s
 
 // redirectPath is the file of a redirection, the word tok: one file, from
 // cwd.
-func redirectPath(cwd string, tok token, lookup func(string) (string, bool)) (string, error) {
-	words := expandArg(cwd, tok, lookup)
+func redirectPath(cwd string, tok token, lookup func(string) (string, bool), subst substFunc) (string, error) {
+	words, err := expandArg(cwd, tok, lookup, subst)
+	if err != nil {
+		return "", err
+	}
 	if len(words) != 1 {
 		return "", fmt.Errorf("%w: %s", errAmbiguous, tok.text)
 	}
@@ -694,54 +837,133 @@ func redirectPath(cwd string, tok token, lookup func(string) (string, bool)) (st
 // expandArg is the words of t: its variables expanded (not in single
 // quotes), an unquoted "~" at its start the home directory, and the files
 // it matches when it has an unquoted "*", "?" or "[" (a quoted or escaped
-// one is that character).
-func expandArg(cwd string, t token, lookup func(string) (string, bool)) []string {
-	// pattern is arg with the characters of globs that are not quoted
-	// written as globs.
-	var b, pattern strings.Builder
-	glob := false
+// one is that character). The output of a command substitution is in it,
+// as its characters (no glob); out of quotes, split into words at its
+// spaces, tabs and new lines, as a shell does ("$(true)" alone is no word).
+func expandArg(cwd string, t token, lookup func(string) (string, bool), subst substFunc) ([]string, error) {
+	// cur is the word being made, with its pattern: its characters of
+	// globs that are not quoted written as globs; started: it has
+	// something (a quote).
+	cur := &globWord{}
+	words := []*globWord{cur}
+	started, split := false, false
+	next := func() {
+		if started {
+			cur = &globWord{}
+			words = append(words, cur)
+			started = false
+		}
+	}
 	for _, s := range t.segments {
+		if s.subst {
+			out, err := substitute(subst, s.text)
+			if err != nil {
+				return nil, err
+			}
+			if s.quote != quoteNone {
+				cur.add(out, false)
+				started = true
+				continue
+			}
+			split = true
+			fields := strings.FieldsFunc(out, isIFS)
+			if out != "" && isIFS(rune(out[0])) {
+				next()
+			}
+			for k, f := range fields {
+				if k > 0 {
+					next()
+				}
+				cur.add(f, false)
+				started = true
+			}
+			if len(fields) > 0 && isIFS(rune(out[len(out)-1])) {
+				next()
+			}
+			continue
+		}
 		text := s.text
 		if s.quote != quoteSingle {
 			text = expandVariables(text, lookup)
 		}
-		b.WriteString(text)
-		if s.quote == quoteNone && strings.ContainsAny(text, "*?[") {
-			glob = true
-			pattern.WriteString(text)
-		} else {
-			pattern.WriteString(escapeGlob(text))
-		}
+		cur.add(text, s.quote == quoteNone && strings.ContainsAny(text, "*?["))
+		started = true
 	}
-	arg := b.String()
+	if split && !started {
+		words = words[:len(words)-1]
+	}
 	// An unquoted "~" only ("\~", "'~'" are one).
-	if len(t.segments) > 0 && t.segments[0].quote == quoteNone && strings.HasPrefix(arg, "~") {
-		home, ok := lookup("HOME")
-		if !ok {
-			home, _ = os.UserHomeDir()
-		}
-		if home != "" {
-			arg = home + arg[1:]
-			p := pattern.String()
-			pattern.Reset()
-			pattern.WriteString(escapeGlob(home) + p[1:])
-		}
+	if len(words) > 0 && len(t.segments) > 0 && t.segments[0].quote == quoteNone && !t.segments[0].subst {
+		words[0].expandHome(lookup)
 	}
+	var out []string
+	for _, w := range words {
+		out = append(out, w.expand(cwd)...)
+	}
+	return out, nil
+}
+
+// isIFS is whether c splits the output of a command substitution.
+func isIFS(c rune) bool { return c == ' ' || c == '\t' || c == '\n' }
+
+// globWord is a word of expandArg: its text, and its pattern, whose
+// characters of globs are globs only when glob is.
+type globWord struct {
+	text, pattern strings.Builder
+	glob          bool
+}
+
+// add adds text to w; glob: its characters of globs are globs.
+func (w *globWord) add(text string, glob bool) {
+	w.text.WriteString(text)
 	if glob {
-		pattern := pattern.String()
-		if !filepath.IsAbs(pattern) {
-			pattern = filepath.Join(escapeGlob(cwd), pattern)
-		}
-		if matches, err := filepath.Glob(pattern); err == nil && len(matches) > 0 {
-			for i, m := range matches {
-				if rel, err := filepath.Rel(cwd, m); err == nil && !filepath.IsAbs(arg) {
-					matches[i] = rel
-				}
-			}
-			return matches
+		w.glob = true
+		w.pattern.WriteString(text)
+	} else {
+		w.pattern.WriteString(escapeGlob(text))
+	}
+}
+
+// expandHome makes a "~" at the start of w the home directory.
+func (w *globWord) expandHome(lookup func(string) (string, bool)) {
+	arg := w.text.String()
+	if !strings.HasPrefix(arg, "~") {
+		return
+	}
+	home, ok := lookup("HOME")
+	if !ok {
+		home, _ = os.UserHomeDir()
+	}
+	if home == "" {
+		return
+	}
+	p := w.pattern.String()
+	w.text.Reset()
+	w.text.WriteString(home + arg[1:])
+	w.pattern.Reset()
+	w.pattern.WriteString(escapeGlob(home) + p[1:])
+}
+
+// expand is the files w matches as a glob from cwd, or w.
+func (w *globWord) expand(cwd string) []string {
+	arg := w.text.String()
+	if !w.glob {
+		return []string{arg}
+	}
+	pattern := w.pattern.String()
+	if !filepath.IsAbs(pattern) {
+		pattern = filepath.Join(escapeGlob(cwd), pattern)
+	}
+	matches, err := filepath.Glob(pattern)
+	if err != nil || len(matches) == 0 {
+		return []string{arg}
+	}
+	for i, m := range matches {
+		if rel, err := filepath.Rel(cwd, m); err == nil && !filepath.IsAbs(arg) {
+			matches[i] = rel
 		}
 	}
-	return []string{arg}
+	return matches
 }
 
 // escapeGlob is s as a glob that matches it: "*", "?" and "[" as classes

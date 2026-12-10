@@ -83,7 +83,7 @@ func TestParseCommandLine(t *testing.T) {
 		{"echo ~/file.txt", map[string]string{}, []string{"echo", tmp + "/file.txt"}},
 		{"echo ${bad-name} $", map[string]string{}, []string{"echo", "${bad-name}", "$"}},
 	} {
-		p, err := parseCommandLine(t.TempDir(), tc.in, getenv)
+		p, err := parseCommandLine(t.TempDir(), tc.in, getenv, nil)
 		if err != nil || !reflect.DeepEqual(p.env, tc.env) || !reflect.DeepEqual(p.args, tc.args) {
 			t.Errorf("%s: %q %q %v", tc.in, p.env, p.args, err)
 		}
@@ -94,7 +94,7 @@ func TestParseCommandLine(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	p, err := parseCommandLine(tmp, "ls *.txt nomatch*", getenv)
+	p, err := parseCommandLine(tmp, "ls *.txt nomatch*", getenv, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestParseCommandLine(t *testing.T) {
 		`ls [ab].txt`:   {"ls", "a.txt", "b.txt"},
 		`ls "[ab]".txt`: {"ls", "[ab].txt"},
 	} {
-		p, err := parseCommandLine(tmp, in, getenv)
+		p, err := parseCommandLine(tmp, in, getenv, nil)
 		if err != nil || !slices.Equal(p.args, want) {
 			t.Errorf("%s: %q %v", in, p.args, err)
 		}
@@ -130,7 +130,7 @@ func TestParseCommandLine(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "c.txt"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := parseCommandLine(dir, "ls *.txt", getenv); err != nil || !slices.Equal(p.args, []string{"ls", "c.txt"}) {
+	if p, err := parseCommandLine(dir, "ls *.txt", getenv, nil); err != nil || !slices.Equal(p.args, []string{"ls", "c.txt"}) {
 		t.Errorf("in %s: %q %v", dir, p.args, err)
 	}
 }

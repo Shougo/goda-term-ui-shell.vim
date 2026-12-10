@@ -6,6 +6,13 @@ import "os"
 // after rs, done left to right as a shell does them (nil: the terminal);
 // closeAll closes those opened.
 func openRedirections(rs []redirection) (files [3]*os.File, closeAll func(), err error) {
+	return openRedirectionsFrom([3]*os.File{}, rs)
+}
+
+// openRedirectionsFrom is openRedirections from the files std (nil: the
+// terminal) instead of the terminal.
+func openRedirectionsFrom(std [3]*os.File, rs []redirection) (files [3]*os.File, closeAll func(), err error) {
+	files = std
 	var opened []*os.File
 	closeAll = func() {
 		for _, f := range opened {

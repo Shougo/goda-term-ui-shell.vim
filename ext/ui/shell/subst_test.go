@@ -1,0 +1,172 @@
+package shell
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"testing"
+)
+
+// fakeSubst is the output of the commands of outputs, and the commands run.
+func fakeSubst(outputs map[string]string, ran *[]string) substFunc {
+	return func(line string) (string, error) {
+		*ran = append(*ran, line)
+		out, ok := outputs[line]
+		if !ok {
+			return "", errors.New("no command " + line)
+		}
+		return out, nil
+	}
+}
+
+// A substitution is one word with its spaces and operators: "/proc/$(pgrep
+// -n dtty)/smaps" is one file, not "/proc/$(pgrep".
+func TestSubstitutionWords(t *testing.T) {
+	line := `awk '/^Pss:/ {s+=$2} END {print s}' /proc/$(pgrep -n dtty)/smaps | sort -rn | head -15`
+	if got, err := splitList(line); err != nil || !slices.Equal(got, []listItem{{line, ""}}) {
+		t.Errorf("splitList: %q %v", got, err)
+	}
+	if got, err := splitArgs(`a $(b c | d; e && f) "x $(g "h i") y" $(j $(k ')'))`); err != nil ||
+		!slices.Equal(got, []string{"a", "$(b c | d; e && f)", `x $(g "h i") y`, "$(j $(k ')'))"}) {
+		t.Errorf("splitArgs: %q %v", got, err)
+	}
+	var ran []string
+	stages, err := parsePipeline(t.TempDir(), line, func(string) (string, bool) { return "", false },
+		fakeSubst(map[string]string{"pgrep -n dtty": "1234\n"}, &ran))
+	if err != nil || len(stages) != 3 {
+		t.Fatalf("parsePipeline: %v %v", stages, err)
+	}
+	if want := []string{"awk", `/^Pss:/ {s+=$2} END {print s}`, "/proc/1234/smaps"}; !slices.Equal(stages[0].args, want) {
+		t.Errorf("args: %q, want %q", stages[0].args, want)
+	}
+	if !slices.Equal(ran, []string{"pgrep -n dtty"}) {
+		t.Errorf("ran: %q", ran)
+	}
+}
+
+// Its output is in the words: split out of quotes, one in double quotes,
+// none in single quotes; its new lines at the end removed.
+func TestSubstitutionExpand(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmp, "a.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"HOME": tmp, "V": "v"}
+	getenv := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
+	outputs := map[string]string{
+		"one": "1\n", "two": "a  b\n\n", "space": " x ", "none": "", "blank": " \n", "glob": "*.txt",
+		"tilde": "~", "var": "$V", "nested $(one)": "n1", " nested ": "nested", "cr": "w\r\n",
+	}
+	for _, tc := range []struct {
+		in   string
+		env  map[string]string
+		args []string
+	}{
+		{"echo $(one)", map[string]string{}, []string{"echo", "1"}},
+		{"echo $(two)", map[string]string{}, []string{"echo", "a", "b"}},
+		{`echo "$(two)"`, map[string]string{}, []string{"echo", "a  b"}},
+		{`echo '$(two)'`, map[string]string{}, []string{"echo", "$(two)"}},
+		{`echo \$(two)`, map[string]string{}, []string{"echo", "$(two)"}},
+		{"echo x$(two)y", map[string]string{}, []string{"echo", "xa", "by"}},
+		{"echo x$(space)y", map[string]string{}, []string{"echo", "x", "x", "y"}},
+		{"echo x$(blank)y", map[string]string{}, []string{"echo", "x", "y"}},
+		{"echo $(none) $(blank) z", map[string]string{}, []string{"echo", "z"}},
+		{`echo "$(none)" x$(none)`, map[string]string{}, []string{"echo", "", "x"}},
+		// Its output is no glob, no "~" and no variable.
+		{"echo $(glob) $(tilde) $(var)", map[string]string{}, []string{"echo", "*.txt", "~", "$V"}},
+		{"echo $(nested $(one))", map[string]string{}, []string{"echo", "n1"}},
+		{"echo $( nested )", map[string]string{}, []string{"echo", "nested"}},
+		{"echo $(cr)", map[string]string{}, []string{"echo", "w"}},
+		// An assignment: one word.
+		{"A=$(two) B=x$(one) cmd", map[string]string{"A": "a  b", "B": "x1"}, []string{"cmd"}},
+		{"$(one) arg", map[string]string{}, []string{"1", "arg"}},
+	} {
+		var ran []string
+		p, err := parseCommandLine(tmp, tc.in, getenv, fakeSubst(outputs, &ran))
+		if err != nil || !reflect.DeepEqual(p.env, tc.env) || !reflect.DeepEqual(p.args, tc.args) {
+			t.Errorf("%s: %q %q %v", tc.in, p.env, p.args, err)
+		}
+	}
+	// A redirection to its output: one file.
+	var ran []string
+	p, err := parseCommandLine(tmp, "cmd > $(one).log", getenv, fakeSubst(outputs, &ran))
+	if err != nil || len(p.redirs) != 1 || p.redirs[0].path != filepath.Join(tmp, "1.log") {
+		t.Errorf("redirection: %v %v", p.redirs, err)
+	}
+	if _, err := parseCommandLine(tmp, "cmd > $(two)", getenv, fakeSubst(outputs, &ran)); !errors.Is(err, errAmbiguous) {
+		t.Errorf("two files: %v", err)
+	}
+	// Errors.
+	if _, err := parseCommandLine(tmp, "echo $(nothere)", getenv, fakeSubst(outputs, &ran)); err == nil {
+		t.Error("a command that fails: no error")
+	}
+	if _, err := parseCommandLine(tmp, "echo $(one)", getenv, nil); !errors.Is(err, errNoSubst) {
+		t.Errorf("no subst: %v", err)
+	}
+	if _, err := parseCommandLine(tmp, "echo $((1 + 2))", getenv, fakeSubst(outputs, &ran)); !errors.Is(err, errArithmetic) {
+		t.Errorf("arithmetic: %v", err)
+	}
+	for _, in := range []string{"echo $(one", `echo "$(one"`, "echo $(one ')'"} {
+		if _, err := splitList(in); !errors.Is(err, errUnclosedSubst) {
+			t.Errorf("splitList(%q): %v", in, err)
+		}
+		if _, err := splitArgs(in); !errors.Is(err, errUnclosedSubst) {
+			t.Errorf("splitArgs(%q): %v", in, err)
+		}
+		if !incomplete(in) {
+			t.Errorf("incomplete(%q): false", in)
+		}
+	}
+	// A new line in it: no second command.
+	if got, err := splitList("echo $(a\nb) c"); err != nil || len(got) != 1 {
+		t.Errorf("new line in it: %q %v", got, err)
+	}
+}
+
+// runCaptured runs a pipe without a terminal: its output, its error.
+func TestRunCaptured(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX commands")
+	}
+	cwd := t.TempDir()
+	getenv := func(string) (string, bool) { return "", false }
+	run := func(line string) (string, string, error) {
+		t.Helper()
+		stages, err := parsePipeline(cwd, line, getenv, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths := make([]string, len(stages))
+		for i, c := range stages {
+			if paths[i], err = exec.LookPath(c.args[0]); err != nil {
+				t.Skip(err)
+			}
+		}
+		return runCaptured(context.Background(), cwd, stages, paths, map[string]string{"PATH": os.Getenv("PATH")})
+	}
+	for _, tc := range []struct{ in, out, err string }{
+		{"printf 'a b\n'", "a b\n", ""},
+		{"printf 'x\ny\n' | tr a-z A-Z | sort -r", "Y\nX\n", ""},
+		{"sh -c 'echo out; echo err >&2'", "out\n", "err\n"},
+		{"sh -c 'echo err >&2' 2>&1", "err\n", ""},
+		{"A=1 sh -c 'echo $A; exit 3'", "1\n", ""},
+		{"pwd", cwd + "\n", ""},
+		{"cat", "", ""},
+		{"printf x > file", "", ""},
+		{"cat < file", "x", ""},
+	} {
+		out, errOut, err := run(tc.in)
+		if err != nil || out != tc.out || errOut != tc.err {
+			t.Errorf("%s: %q %q %v", tc.in, out, errOut, err)
+		}
+	}
+	if _, _, err := runCaptured(context.Background(), cwd, []parsed{{args: []string{"x"}}},
+		[]string{filepath.Join(cwd, "nothere")}, nil); err == nil {
+		t.Error("no command: no error")
+	}
+}
