@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -27,11 +28,12 @@ const (
 )
 
 // segment is a part of a word: text, quoted or not; with subst, text is
-// the command of a substitution ("$(text)").
+// the command of a substitution ("$(text)" or "`text`"), with arith, the
+// expression of an arithmetic expansion ("$((text))").
 type segment struct {
-	text  string
-	quote quoteKind
-	subst bool
+	text         string
+	quote        quoteKind
+	subst, arith bool
 }
 
 type token struct {
@@ -103,7 +105,8 @@ var (
 	errUnclosedQuote = errors.New("unclosed quote")
 	// errUnclosedSubst: "$(" without its ")".
 	errUnclosedSubst = errors.New("unclosed $(")
-	errArithmetic    = errors.New("arithmetic expansion $((...)) is not supported")
+	// errUnclosedBackquote: "`" without its "`".
+	errUnclosedBackquote = errors.New("unclosed `")
 	// errSeveralLines: a new line out of quotes in one command (splitList
 	// has made the commands of the lines).
 	errSeveralLines = errors.New("several command lines: one at a time")
@@ -128,9 +131,80 @@ func incomplete(input string) bool {
 		err == nil && len(toks) > 0 && toks[len(toks)-1].op == "|"
 }
 
-// unclosed: err is a quote or a "$(" not closed.
+// unclosed: err is a quote, a "$(" or a "`" not closed.
 func unclosed(err error) bool {
-	return errors.Is(err, errUnclosedQuote) || errors.Is(err, errUnclosedSubst)
+	return errors.Is(err, errUnclosedQuote) || errors.Is(err, errUnclosedSubst) ||
+		errors.Is(err, errUnclosedBackquote)
+}
+
+// substAt is the end of the substitution at i of s ("$(...)", "$((...))"
+// or "`...`"): the index after it, -1 when it is not closed, 0 when there
+// is none.
+func substAt(s string, i int) int {
+	switch {
+	case strings.HasPrefix(s[i:], "$("):
+		return substEnd(s, i)
+	case s[i] == '`':
+		return backquoteEnd(s, i)
+	}
+	return 0
+}
+
+// substError is the error of a substitution at i of s not closed.
+func substError(s string, i int) error {
+	if s[i] == '`' {
+		return errUnclosedBackquote
+	}
+	return errUnclosedSubst
+}
+
+// backquoteEnd is the index after the "`" that closes the one at i of s
+// (a backslash escapes one), or -1.
+func backquoteEnd(s string, i int) int {
+	for j := i + 1; j < len(s); j++ {
+		switch s[j] {
+		case '\\':
+			j++
+		case '`':
+			return j + 1
+		}
+	}
+	return -1
+}
+
+// unescapeBackquote is the command of "`text`": "\\`", "\\\\" and "\\$" are
+// "`", "\\" and "$" in it, as in a shell.
+func unescapeBackquote(text string) string {
+	var b strings.Builder
+	for i := 0; i < len(text); i++ {
+		if text[i] == '\\' && i+1 < len(text) && strings.IndexByte("`\\$", text[i+1]) >= 0 {
+			i++
+		}
+		b.WriteByte(text[i])
+	}
+	return b.String()
+}
+
+// arithEnd is the index after the "))" of the "$((" at i of s, or 0 when
+// its parentheses make no "$((...))" ("$((a) | b)": a substitution).
+func arithEnd(s string, i int) int {
+	depth := 0
+	for j := i + 3; j < len(s); j++ {
+		switch s[j] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+				continue
+			}
+			if j+1 < len(s) && s[j+1] == ')' {
+				return j + 2
+			}
+			return 0
+		}
+	}
+	return 0
 }
 
 // substEnd is the index after the ")" of the "$(" at i of s, or -1 when
@@ -152,6 +226,11 @@ func substEnd(s string, i int) int {
 			if j = doubleEnd(s, j); j < 0 {
 				return -1
 			}
+		case '`':
+			if j = backquoteEnd(s, j); j < 0 {
+				return -1
+			}
+			j--
 		case '(':
 			depth++
 		case ')':
@@ -172,8 +251,8 @@ func doubleEnd(s string, i int) int {
 			j++
 		case s[j] == '"':
 			return j
-		case strings.HasPrefix(s[j:], "$("):
-			if j = substEnd(s, j); j < 0 {
+		case strings.HasPrefix(s[j:], "$(") || s[j] == '`':
+			if j = substAt(s, j); j < 0 {
 				return -1
 			}
 			j--
@@ -211,11 +290,11 @@ func scanList(input string) (items []listItem, open bool, err error) {
 	var q listQuote
 	for i := 0; i < len(l.input); i++ {
 		c := l.input[i]
-		if !q.esc && q.st != listSingle && strings.HasPrefix(l.input[i:], "$(") {
+		if !q.esc && q.st != listSingle && (c == '$' || c == '`') && substAt(l.input, i) != 0 {
 			// A substitution: its operators are its own.
-			end := substEnd(l.input, i)
+			end := substAt(l.input, i)
 			if end < 0 {
-				return l.items, false, errUnclosedSubst
+				return l.items, false, substError(l.input, i)
 			}
 			l.pipe = false
 			i = end - 1
@@ -387,7 +466,7 @@ func scanTokens(input string) (result []token, trailing bool, err error) {
 	t := tokenScanner{input: input}
 	var size int
 	for i := 0; i < len(input); i += size {
-		if (t.st == tokNormal || t.st == tokDouble) && strings.HasPrefix(input[i:], "$(") {
+		if (t.st == tokNormal || t.st == tokDouble) && substAt(input, i) != 0 {
 			if size, err = t.substitution(i); err != nil {
 				return nil, false, err
 			}
@@ -468,9 +547,12 @@ func (t *tokenScanner) push() {
 	t.flush()
 	var text strings.Builder
 	for _, s := range t.segs {
-		if s.subst {
+		switch {
+		case s.subst:
 			text.WriteString("$(" + s.text + ")")
-		} else {
+		case s.arith:
+			text.WriteString("$((" + s.text + "))")
+		default:
 			text.WriteString(s.text)
 		}
 	}
@@ -517,22 +599,27 @@ func (t *tokenScanner) normal(i int, c rune, size int) (n int, err error) {
 	return size, nil
 }
 
-// substitution reads the "$(...)" at i, out of quotes or in double
-// quotes: n is its length.
+// substitution reads the "$(...)", "$((...))" or "`...`" at i, out of
+// quotes or in double quotes: n is its length.
 func (t *tokenScanner) substitution(i int) (n int, err error) {
-	end := substEnd(t.input, i)
+	end := substAt(t.input, i)
 	if end < 0 {
-		return 0, errUnclosedSubst
+		return 0, substError(t.input, i)
 	}
-	if strings.HasPrefix(t.input[i:], "$((") {
-		return 0, errArithmetic
-	}
-	q := quoteNone
+	seg := segment{quote: quoteNone, subst: true}
 	if t.st == tokDouble {
-		q = quoteDouble
+		seg.quote = quoteDouble
+	}
+	switch {
+	case t.input[i] == '`':
+		seg.text = unescapeBackquote(t.input[i+1 : end-1])
+	case strings.HasPrefix(t.input[i:], "$((") && arithEnd(t.input, i) == end:
+		seg.text, seg.subst, seg.arith = t.input[i+3:end-2], false, true
+	default:
+		seg.text = t.input[i+2 : end-1]
 	}
 	t.flush()
-	t.segs = append(t.segs, segment{text: t.input[i+2 : end-1], quote: q, subst: true})
+	t.segs = append(t.segs, seg)
 	t.inToken = true
 	return end - i, nil
 }
@@ -648,6 +735,16 @@ func substitute(subst substFunc, command string) (string, error) {
 		return "", err
 	}
 	return strings.TrimRight(out, "\r\n"), nil
+}
+
+// expandSubst is the text of the substitution s: the output of its
+// command, or the value of its expression.
+func expandSubst(s segment, lookup func(string) (string, bool), subst substFunc) (string, error) {
+	if s.arith {
+		v, err := evalArith(s.text, lookup)
+		return strconv.FormatInt(v, 10), err
+	}
+	return substitute(subst, s.text)
 }
 
 // parseCommandLine parses input, one command, in the directory cwd;
@@ -768,8 +865,8 @@ func parseAssignments(toks []token, getenv func(string) (string, bool), subst su
 func assignedValue(t token, skip int, lookup func(string) (string, bool), subst substFunc) (string, error) {
 	var b strings.Builder
 	for _, s := range t.segments {
-		if s.subst {
-			out, err := substitute(subst, s.text)
+		if s.subst || s.arith {
+			out, err := expandSubst(s, lookup, subst)
 			if err != nil {
 				return "", err
 			}
@@ -855,8 +952,8 @@ func expandArg(cwd string, t token, lookup func(string) (string, bool), subst su
 		}
 	}
 	for _, s := range t.segments {
-		if s.subst {
-			out, err := substitute(subst, s.text)
+		if s.subst || s.arith {
+			out, err := expandSubst(s, lookup, subst)
 			if err != nil {
 				return nil, err
 			}
@@ -893,7 +990,8 @@ func expandArg(cwd string, t token, lookup func(string) (string, bool), subst su
 		words = words[:len(words)-1]
 	}
 	// An unquoted "~" only ("\~", "'~'" are one).
-	if len(words) > 0 && len(t.segments) > 0 && t.segments[0].quote == quoteNone && !t.segments[0].subst {
+	if len(words) > 0 && len(t.segments) > 0 && t.segments[0].quote == quoteNone &&
+		!t.segments[0].subst && !t.segments[0].arith {
 		words[0].expandHome(lookup)
 	}
 	var out []string

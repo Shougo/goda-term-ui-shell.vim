@@ -82,6 +82,8 @@ func TestHighlightSpans(t *testing.T) {
 		`mycmd $(nocmd a | b; c) "x $(d)"`: {"mycmd:command", "$(nocmd a | b; c):variable",
 			`"x $(d)":doubleQuote`, "$(d):variable"},
 		"mycmd $(unclosed |": {"mycmd:command", "$(unclosed |:variable"},
+		"mycmd `a | b` \"x `c`\" $((1 + 2))": {"mycmd:command", "`a | b`:variable",
+			"\"x `c`\":doubleQuote", "`c`:variable", "$((1 + 2)):variable"},
 		// Lines pasted: a command in each, and comments.
 		"mycmd file\nnocmd -x # it's file\n#x\nmycmd": {"mycmd:command", "file:path", "nocmd:unknown",
 			"-x:option", "# it's file:comment", "#x:comment", "mycmd:command"},

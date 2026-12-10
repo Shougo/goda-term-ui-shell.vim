@@ -325,7 +325,7 @@ func wordPart(line string, i int, w *hlWord) (end int, span string) {
 		return scanDouble(line, i, w), "doubleQuote"
 	case c == '\\':
 		return min(i+2, len(line)), "escape"
-	case strings.HasPrefix(line[i:], "$("):
+	case strings.HasPrefix(line[i:], "$(") || c == '`':
 		return substSpanEnd(line, i), "variable"
 	case c == '$':
 		end := scanVariable(line, i)
@@ -375,6 +375,12 @@ func scanDouble(line string, i int, w *hlWord) int {
 				in = append(in, hlSpan{i, end, "variable"})
 			}
 			i = end
+		case '`':
+			end := substSpanEnd(line, i)
+			if end > i+1 {
+				in = append(in, hlSpan{i, end, "variable"})
+			}
+			i = end
 		default:
 			i++
 		}
@@ -404,10 +410,10 @@ func scanVariable(line string, i int) int {
 	return j
 }
 
-// substSpanEnd is the end of the command substitution at i: after its
-// ")", or the end of line when it is not closed.
+// substSpanEnd is the end of the substitution at i ("$(", "`"): after
+// its end, or the end of line when it is not closed.
 func substSpanEnd(line string, i int) int {
-	if end := substEnd(line, i); end >= 0 {
+	if end := substAt(line, i); end >= 0 {
 		return end
 	}
 	return len(line)

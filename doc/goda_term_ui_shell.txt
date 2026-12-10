@@ -28,8 +28,9 @@ Its 'filetype' is "goda-term-shell".
 
 The command line is not given to a shell: it is words with quotes and
 backslashes, leading NAME=value assignments, $VAR and ${VAR}, ~, globs,
-command substitutions ($(command)), redirections and pipes.  A directory
-alone ("../", "./sub", "/tmp") is "cd" to it.
+command substitutions ($(command), `command`), arithmetic expansions
+($((expression))), redirections and pipes.  A directory alone ("../",
+"./sub", "/tmp") is "cd" to it.
 In single quotes, a backslash is a character, as in a POSIX shell: a
 quote in a quoted word is written as 'don'\''t'.  Out of them, a
 character after a backslash is not expanded: "\$HOME" and "\~" are those
@@ -50,8 +51,17 @@ shell, without a terminal (its input is empty); Vim waits for it.  Its
 error goes to the messages; its exit code is not looked at, but a command
 not found is an error.  Out of quotes, its output is split into words at
 the spaces, tabs and new lines (an empty one is no word); it is no glob
-and is not expanded again.  Not supported: `{command}`, $((...)), a
-builtin, and commands one after another ("a; b") in it.
+and is not expanded again.  Not supported: a builtin, and commands one
+after another ("a; b") in it.
+"`{command}`" is the same, but in it "\`", "\\" and "\$" are "`", "\" and
+"$" (as in a shell: "`echo \`date\``").
+
+An arithmetic expansion "$(({expression}))", out of quotes or in double
+quotes, is the value of {expression}: integers of 64 bits ("0x1f", "017",
+"2#101"), the operators of C ("+ - * / % ** << >> < <= > >= == != & ^ |
+&& || ! ~ ?:" and parentheses), and variables by their names or
+expanded: "$((n + 1))", "$(($n + 1))" (unset or empty: 0).  Dividing by 0
+is an error.  Not supported: an assignment ("=", "+=", "++", ...).
 
 The redirections of a command, done left to right as in a shell:
 	< {file}	The input from {file}.
@@ -131,8 +141,8 @@ commandLineHighlights	(dict)
 		command),
 		"unknown" (none of these), "option", "assignment" (NAME= of
 		NAME=value), "singleQuote", "doubleQuote", "variable" (and
-		$(...)), "escape", "glob", "path" (one that exists),
-		"comment".  A kind of "" is not highlighted.
+		$(...), `...`, $((...))), "escape", "glob", "path" (one that
+		exists), "comment".  A kind of "" is not highlighted.
 		Default: >vim
 		#{alias: 'Function', assignment: 'Identifier',
 		\ builtin: 'Statement', command: 'Function',

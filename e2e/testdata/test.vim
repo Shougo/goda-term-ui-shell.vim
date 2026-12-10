@@ -208,6 +208,8 @@ function! s:shell() abort
     call s:wait('index(getline(1, "$"), "<a  b><c><d>") >= 0 && getline("$") ==# "% "')
     call goda_term#ui#do_action('send', #{str: "greet $(echo x | tr x y)"})
     call s:wait('index(getline(1, "$"), "aliased y") >= 0 && getline("$") ==# "% "')
+    call goda_term#ui#do_action('send', #{str: "echo `echo b` $((6 * 7))"})
+    call s:wait('index(getline(1, "$"), "b 42") >= 0 && getline("$") ==# "% "')
     call goda_term#ui#do_action('send', #{str: 'false'})
     call s:wait('index(getline(1, "$"), "goda-term: exit 1") >= 0 && getline("$") ==# "% "')
     " Nothing written: the next prompt where its output would be.

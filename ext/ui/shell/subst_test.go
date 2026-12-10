@@ -56,11 +56,12 @@ func TestSubstitutionExpand(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tmp, "a.txt"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	env := map[string]string{"HOME": tmp, "V": "v"}
+	env := map[string]string{"HOME": tmp, "V": "v", "V2": "2"}
 	getenv := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
 	outputs := map[string]string{
 		"one": "1\n", "two": "a  b\n\n", "space": " x ", "none": "", "blank": " \n", "glob": "*.txt",
-		"tilde": "~", "var": "$V", "nested $(one)": "n1", " nested ": "nested", "cr": "w\r\n",
+		"tilde": "~", "var": "$V", "nested `one`": "n1", "echo `one`": "e1", "echo $V \\x": "eV",
+		"(paren) | x": "p", "nested $(one)": "n1", " nested ": "nested", "cr": "w\r\n",
 	}
 	for _, tc := range []struct {
 		in   string
@@ -85,6 +86,17 @@ func TestSubstitutionExpand(t *testing.T) {
 		// An assignment: one word.
 		{"A=$(two) B=x$(one) cmd", map[string]string{"A": "a  b", "B": "x1"}, []string{"cmd"}},
 		{"$(one) arg", map[string]string{}, []string{"1", "arg"}},
+		// Backquotes: "\\`", "\\\\" and "\\$" are those characters in them.
+		{"echo `one` x`two`y \"`two`\"", map[string]string{}, []string{"echo", "1", "xa", "by", "a  b"}},
+		{"echo `nested \\`one\\``", map[string]string{}, []string{"echo", "n1"}},
+		{"echo $(echo `one`) `echo \\$V \\\\x`", map[string]string{}, []string{"echo", "e1", "eV"}},
+		{"echo '`one`' \\`one\\`", map[string]string{}, []string{"echo", "`one`", "`one`"}},
+		// Arithmetic: a word of its value.
+		{"echo $((1 + 2 * 3)) x$(( (1+2)*3 ))y \"$((V2 - 1))\" $(($V2 ** 3))", map[string]string{},
+			[]string{"echo", "7", "x9y", "1", "8"}},
+		{"A=$((V2 << 2)) cmd", map[string]string{"A": "8"}, []string{"cmd"}},
+		// Not "$((...))": a substitution of a command in parentheses.
+		{"echo $((paren) | x)", map[string]string{}, []string{"echo", "p"}},
 	} {
 		var ran []string
 		p, err := parseCommandLine(tmp, tc.in, getenv, fakeSubst(outputs, &ran))
@@ -108,14 +120,18 @@ func TestSubstitutionExpand(t *testing.T) {
 	if _, err := parseCommandLine(tmp, "echo $(one)", getenv, nil); !errors.Is(err, errNoSubst) {
 		t.Errorf("no subst: %v", err)
 	}
-	if _, err := parseCommandLine(tmp, "echo $((1 + 2))", getenv, fakeSubst(outputs, &ran)); !errors.Is(err, errArithmetic) {
+	if _, err := parseCommandLine(tmp, "echo $((1 / 0))", getenv, fakeSubst(outputs, &ran)); !errors.Is(err, errArithmetic) {
 		t.Errorf("arithmetic: %v", err)
 	}
-	for _, in := range []string{"echo $(one", `echo "$(one"`, "echo $(one ')'"} {
-		if _, err := splitList(in); !errors.Is(err, errUnclosedSubst) {
+	for in, want := range map[string]error{
+		"echo $(one": errUnclosedSubst, `echo "$(one"`: errUnclosedSubst, "echo $(one ')'": errUnclosedSubst,
+		"echo $((1 + 2)": errUnclosedSubst, "echo `one": errUnclosedBackquote, "echo \"`one\"": errUnclosedBackquote,
+		"echo `one \\`": errUnclosedBackquote,
+	} {
+		if _, err := splitList(in); !errors.Is(err, want) {
 			t.Errorf("splitList(%q): %v", in, err)
 		}
-		if _, err := splitArgs(in); !errors.Is(err, errUnclosedSubst) {
+		if _, err := splitArgs(in); !errors.Is(err, want) {
 			t.Errorf("splitArgs(%q): %v", in, err)
 		}
 		if !incomplete(in) {
@@ -168,5 +184,29 @@ func TestRunCaptured(t *testing.T) {
 	if _, _, err := runCaptured(context.Background(), cwd, []parsed{{args: []string{"x"}}},
 		[]string{filepath.Join(cwd, "nothere")}, nil); err == nil {
 		t.Error("no command: no error")
+	}
+}
+
+func TestEvalArith(t *testing.T) {
+	env := map[string]string{"N": "6", "E": "", "X": "N * 2", "BAD": "a b", "LOOP": "LOOP"}
+	lookup := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
+	for in, want := range map[string]int64{
+		"1 + 2 * 3": 7, "(1 + 2) * 3": 9, "7 / 2": 3, "-7 / 2": -3, "7 % 3": 1, "-2 ** 2": 4, "2 ** 3 ** 2": 512,
+		"2 ** 0": 1, "1 << 4 >> 2": 4, "5 & 3 | 8 ^ 1": 9, "~0": -1, "!0 + !5": 1, "-N": -6, "+N": 6,
+		"1 < 2 && 2 <= 2 && 3 > 2 && 3 >= 3 && 1 == 1 && 1 != 2": 1, "0 || 0": 0, "2 || 0": 1,
+		"N > 5 ? 10 : 20": 10, "0 ? 1 : 0 ? 2 : 3": 3, "N": 6, "$N + 1": 7, "${N}0": 60, "E + 1": 1,
+		"UNSET": 0, "X + 1": 13, "0x1f": 31, "010": 8, "2#101": 5, "16#ff": 255, " 1 ": 1,
+		// The part not evaluated divides by zero without an error.
+		"0 && 1 / 0": 0, "1 || 1 / 0": 1, "1 ? 2 : 1 % 0": 2, "0 ? 2 ** -1 : 3": 3,
+	} {
+		if got, err := evalArith(in, lookup); err != nil || got != want {
+			t.Errorf("$((%s)) = %d %v, want %d", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "1 +", "1 / 0", "5 % 0", "2 ** -1", "(1", "1)", "N = 1", "N += 1", "N++",
+		"++N", "1 ? 2", "08", "1_000", "0b1", "BAD", "LOOP", "1 2", "a.b", "37#1"} {
+		if _, err := evalArith(in, lookup); !errors.Is(err, errArithmetic) {
+			t.Errorf("$((%s)): %v", in, err)
+		}
 	}
 }
