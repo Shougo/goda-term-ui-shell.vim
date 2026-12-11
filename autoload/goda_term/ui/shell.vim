@@ -399,7 +399,8 @@ endfunction
 " "width" and "height" (pixels), "cols" and "rows" (cells), and
 " "placeholders" in Neovim. In Vim, data are the pixels (RGBA) at the size
 " shown, over the blank lines under the line (blankLines); in Neovim, PNG
-" in virtual lines.
+" in virtual lines. With "lines", the command wrote its rows (Unicode
+" placeholders, as spaces now): it is over those lines in both.
 function! goda_term#ui#shell#_image(bufnr, lnum, col, image) abort
   if !bufexists(a:bufnr)
     return
@@ -412,7 +413,7 @@ function! goda_term#ui#shell#_image(bufnr, lnum, col, image) abort
   endif
   " (Its lines are not empty lines where the next output goes.)
   call setbufvar(a:bufnr, 'goda_term_ui_shell_image_end',
-        \ a:lnum + (has('nvim') ? 0 : a:image.rows - 1))
+        \ a:lnum + (has('nvim') && !get(a:image, 'lines', v:false) ? 0 : a:image.rows - 1))
   redraw
 endfunction
 

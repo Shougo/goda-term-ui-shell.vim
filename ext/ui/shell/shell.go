@@ -677,6 +677,9 @@ func (t *instance) output(h sdk.Host, p Params, in *interp, j *pty.Pty, bufnr, p
 	o := &outputWriter{t: t, h: h, p: p, in: in, quiet: in.quiet > 0, j: j, bufnr: bufnr,
 		promptLine: promptLine, r: newRenderer(), info: info, kitty: info.filter(cols),
 		shown: map[int]bool{}}
+	if o.kitty != nil {
+		o.r.virtual = o.kitty.Virtual
+	}
 	var err error
 	if o.password, err = regexp.Compile(p.PasswordPattern); err != nil {
 		printError(ctx, h, "passwordPattern: "+err.Error())

@@ -99,3 +99,65 @@ func TestRendererImages(t *testing.T) {
 		t.Errorf("images %+v", got)
 	}
 }
+
+// The Unicode placeholders that a command writes (kitten icat in tmux):
+// spaces, and the image (renderer.virtual) at their first cell; the id in
+// the true color of the text (38:2:r:g:b), its high byte in the third
+// diacritic.
+func TestRendererPlaceholders(t *testing.T) {
+	r := newRenderer()
+	var asked []uint32
+	r.virtual = func(id uint32) (int, bool) {
+		asked = append(asked, id)
+		return 7, id == 0x03dd2752
+	}
+	ph := func(row, col int) string {
+		return string(kitty.PlaceholderRune) + string(kitty.Placeholders(1, 297)[row][len(string(kitty.PlaceholderRune)):]) +
+			string(kitty.Placeholders(1, 297)[col][len(string(kitty.PlaceholderRune)):]) + "̐"
+	}
+	row0 := "  \x1b[38:2:221:39:82m" + ph(0, 0) + ph(0, 1) + "\U0010EEEE"
+	row1 := "\r  " + ph(1, 0) + ph(1, 1) + "\U0010EEEE\x1b[39m"
+	// A line written in pieces is rendered again: the image is asked once.
+	r.write(row0[:20])
+	r.write(row0[20:] + "\r\n" + row1 + "\r\nx\x1b[38;5;9m\U0010EEEE̅\n")
+	if got := lines(r); !reflect.DeepEqual(got, []string{"     ", "     ", "x "}) {
+		t.Fatalf("lines %q", got)
+	}
+	if got := r.lines[0].images; !reflect.DeepEqual(got, []imageAt{{7, 3}}) {
+		t.Errorf("images %+v", got)
+	}
+	if len(r.lines[1].images) != 0 || len(r.lines[2].images) != 0 {
+		t.Errorf("images of rows %+v %+v", r.lines[1].images, r.lines[2].images)
+	}
+	// The 256 colors: the id 9 (not one of the images).
+	if !reflect.DeepEqual(asked, []uint32{0x03dd2752, 9}) {
+		t.Errorf("asked %x", asked)
+	}
+	// Without images (no virtual), they are text.
+	r = newRenderer()
+	r.write(row0 + "\n")
+	if got := lines(r)[0]; got != "  "+ph(0, 0)+ph(0, 1)+"\U0010EEEE" {
+		t.Errorf("no images %q", got)
+	}
+}
+
+func TestParseParams(t *testing.T) {
+	for in, want := range map[string][]int{
+		"38:2:1:2:3":   {38, 2, 1, 2, 3},
+		"38:2::1:2:3":  {38, 2, 1, 2, 3},
+		"38:2:0:1:2:3": {38, 2, 1, 2, 3},
+		"1;38:5:9;4:3": {1, 38, 5, 9, 4},
+		"58:2::1:2:3":  {58, 2, 1, 2, 3},
+		"38:2:1":       {38},
+	} {
+		if got := parseParams(in); !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: %v", in, got)
+		}
+	}
+	// The color of underlines (58) is not taken as attributes.
+	r := newRenderer()
+	r.write("\x1b[58:2::1:2:3;1mx\n")
+	if got := r.lines[0].spans; !reflect.DeepEqual(got, []span{{1, 1, "bold", 0}}) {
+		t.Errorf("58: %+v", got)
+	}
+}

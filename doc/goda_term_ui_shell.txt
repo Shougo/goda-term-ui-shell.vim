@@ -186,9 +186,10 @@ ioctl, CSI 14t, 16t and 18t): |getcellpixels()| in Vim; in Neovim, the
 answer of the terminal to CSI 16t (asked when the buffer is made: 10x20
 until it answers).  The images are sent directly, in files (t=f, t=t),
 and in shared memory (t=s, Linux); PNG and raw RGB(A), zlib compressed or
-not.  Not supported: deleting images (what was shown stays in the
-output), animations, and the placeholders of a command (kitten icat
-inside tmux): they are text, without their colors.
+not.  A command that writes the Unicode placeholders itself (kitten icat
+in tmux, through its passthrough) has its image over the lines it wrote,
+which are spaces.  Not supported: deleting images (what was shown stays
+in the output), and animations.
 
 PARAMS                                              *goda-term-ui-shell-params*
 

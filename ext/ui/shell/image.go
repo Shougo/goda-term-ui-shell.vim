@@ -86,7 +86,7 @@ func (o *outputWriter) showImages(ctx context.Context, end bool) {
 		}
 		i := o.r.anchors[n]
 		last := i
-		if o.info.blankLines {
+		if o.info.blankLines || p.Lines {
 			last = i + p.Rows - 1
 		}
 		if last >= complete && !end {
@@ -105,7 +105,7 @@ func (o *outputWriter) showImages(ctx context.Context, end bool) {
 			continue
 		}
 		img := map[string]any{"data": data, "width": p.Width, "height": p.Height,
-			"cols": p.Cols, "rows": p.Rows, "format": o.info.format}
+			"cols": p.Cols, "rows": p.Rows, "format": o.info.format, "lines": p.Lines}
 		if o.info.format == "png" {
 			img["placeholders"] = kitty.Placeholders(p.Cols, p.Rows)
 		}

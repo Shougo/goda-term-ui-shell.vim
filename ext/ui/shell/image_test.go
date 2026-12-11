@@ -155,3 +155,39 @@ func TestScale(t *testing.T) {
 		t.Errorf("part %v", got.Pix)
 	}
 }
+
+// The placeholders that a command writes: the image over their lines,
+// once they are written, in Vim and Neovim.
+func TestShowVirtualImages(t *testing.T) {
+	icat := "\x1bPtmux;\x1b\x1b_Ga=T,q=2,f=100,U=1,i=258,c=2,r=2;" + testPNG(t, 20, 30) + "\x1b\x1b\\\x1b\\"
+	row := func(r string) string { return "\x1b[38;2;0;1;2m\U0010EEEE" + r + "\U0010EEEE\x1b[39m\r\n" }
+	for _, info := range []imageInfo{
+		{ok: true, cellWidth: 8, cellHeight: 16, format: "rgba", blankLines: true},
+		{ok: true, cellWidth: 8, cellHeight: 16, format: "png"},
+	} {
+		h := &imageHost{}
+		o := &outputWriter{t: &instance{}, h: h, p: DefaultParams(), bufnr: 1,
+			r: newRenderer(), info: info, kitty: info.filter(80), shown: map[int]bool{}}
+		o.r.virtual = o.kitty.Virtual
+		ctx := context.Background()
+		write := func(s string) {
+			o.r.write(string(o.kitty.Write([]byte(s))))
+			o.flush(ctx)
+		}
+		write(icat + row("̅"))
+		if len(h.images) != 0 {
+			t.Fatalf("%s: shown before its rows", info.format)
+		}
+		write(row("̍"))
+		if len(h.images) != 1 {
+			t.Fatalf("%s: images %v", info.format, h.images)
+		}
+		img := h.images[0][2].(map[string]any)
+		if h.images[0][0] != 1 || h.images[0][1] != 1 || img["lines"] != true || img["rows"] != 2 {
+			t.Errorf("%s: %v", info.format, h.images[0])
+		}
+		if got := lines(o.r); strings.Join(got, "|") != "  |  " {
+			t.Errorf("%s: lines %q", info.format, got)
+		}
+	}
+}

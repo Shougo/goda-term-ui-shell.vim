@@ -93,12 +93,28 @@ end
 
 --- Shows the image (goda_term#ui#shell#_image()) at the column col (in
 -- bytes, from 1) of the line lnum of bufnr: its first row on the line when
--- nothing is after it there, the others in virtual lines under it.
+-- nothing is after it there, the others in virtual lines under it; over
+-- the lines of its rows when the command wrote them (image.lines).
 function M.show(bufnr, lnum, col, image)
   local id = new_id()
   transmit(id, image.data, image.cols, image.rows)
   local group = ('GodaTermUiShellImage%d'):format(id)
   vim.api.nvim_set_hl(0, group, { fg = id })
+
+  if image.lines then
+    -- The command wrote its rows (as spaces now): over them.
+    for r, row in ipairs(image.placeholders) do
+      local l = vim.api.nvim_buf_get_lines(bufnr, lnum + r - 2, lnum + r - 1, false)[1]
+      if l == nil then
+        break
+      end
+      vim.api.nvim_buf_set_extmark(bufnr, ns, lnum + r - 2, math.min(col - 1, #l), {
+        virt_text = { { row, group } },
+        virt_text_pos = 'overlay',
+      })
+    end
+    return M.track(bufnr, id)
+  end
 
   local line = vim.api.nvim_buf_get_lines(bufnr, lnum - 1, lnum, false)[1] or ''
   col = math.min(col, #line + 1)
@@ -123,7 +139,12 @@ function M.show(bufnr, lnum, col, image)
     opts.virt_lines = virt_lines
   end
   vim.api.nvim_buf_set_extmark(bufnr, ns, lnum - 1, col - 1, opts)
+  M.track(bufnr, id)
+end
 
+--- Keeps the image id of bufnr, to delete it from the terminal when bufnr
+-- is wiped out.
+function M.track(bufnr, id)
   if not images[bufnr] then
     images[bufnr] = {}
     vim.api.nvim_create_autocmd('BufWipeout', {

@@ -226,6 +226,15 @@ function! s:shell() abort
             \ ])
       call s:check('image ids', [nvim_get_hl(0, #{name: group}).fg, group !=# group2 ? 'differ' : 'same'],
             \ [str2nr(matchstr(group, '\d\+$')), 'differ'])
+      " The rows that the command wrote (lines): over them.
+      bwipeout!
+      new
+      call setline(1, ['a   ', '    ', 'after'])
+      call goda_term#ui#shell#_image(bufnr('%'), 1, 2, extend(copy(image), #{lines: v:true}))
+      let marks = nvim_buf_get_extmarks(0, ns, 0, -1, #{details: v:true})
+            \ ->map({ _, m -> [m[1], m[2], m[3].virt_text[0][0], m[3].virt_text_pos] })
+      call s:check('image over its lines', [marks, b:goda_term_ui_shell_image_end],
+            \ [[[0, 1, 'r0', 'overlay'], [1, 1, 'r1', 'overlay']], 2])
       bwipeout!
       execute 'buffer' shell
     endif

@@ -41,9 +41,12 @@ type imageAt struct {
 type style struct {
 	fg, bg                  int // -1: none
 	bold, italic, underline bool
+	// image: the foreground color as the id of an image of the Unicode
+	// placeholders (24 bits of true colors, or one of 256), -1: none.
+	image int
 }
 
-var plain = style{fg: -1, bg: -1}
+var plain = style{fg: -1, bg: -1, image: -1}
 
 // renderer makes the lines of the output given in chunks.
 type renderer struct {
@@ -58,9 +61,17 @@ type renderer struct {
 	dirty int
 	// anchors are the lines of the images (by their n).
 	anchors map[int]int
+	// virtual is the image (n) of the placeholders of the image id that
+	// the command writes (kitty.Filter.Virtual; nil: they are text), once
+	// for each line, column and id (virtuals): a line not ended is
+	// rendered again.
+	virtual  func(id uint32) (n int, ok bool)
+	virtuals map[[3]int]int
 }
 
-func newRenderer() *renderer { return &renderer{st: plain, anchors: map[int]int{}} }
+func newRenderer() *renderer {
+	return &renderer{st: plain, anchors: map[int]int{}, virtuals: map[[3]int]int{}}
+}
 
 func (r *renderer) touch(i int) {
 	if i < r.dirty {
@@ -131,7 +142,7 @@ func (r *renderer) take() (first int, lines []outLine) {
 
 // render is the line of raw, and how many lines up it overwrites (CSI A).
 func (r *renderer) render(raw string) (outLine, int) {
-	l := lineRender{r: r}
+	l := lineRender{r: r, index: len(r.lines)}
 	start := 0
 	for i := 0; i < len(raw); {
 		c := raw[i]
@@ -160,7 +171,9 @@ func (r *renderer) render(raw string) (outLine, int) {
 
 // lineRender is the rendering of a line: its text and spans so far.
 type lineRender struct {
-	r      *renderer
+	r *renderer
+	// index: the line it is when it is added (with no CSI A).
+	index  int
 	text   strings.Builder
 	spans  []span
 	images []imageAt
@@ -169,6 +182,15 @@ type lineRender struct {
 	// home: the cursor is back at the start of the line (\r, CSI G), and
 	// the next text overwrites it.
 	home bool
+	// tile: that of the last placeholder cell, for the next.
+	tile tile
+}
+
+// tile is the part of an image of a placeholder cell: its image (low 24
+// bits, high 8 bits), row and column (ok: it is one).
+type tile struct {
+	low, high, row, col int
+	ok                  bool
 }
 
 func (l *lineRender) reset() {
@@ -176,6 +198,87 @@ func (l *lineRender) reset() {
 	l.spans = nil
 	l.images = nil
 	l.home = false
+}
+
+// placeholders is s, written at the column col, with a space for each
+// Unicode placeholder cell (U+10EEEE and its diacritics) of an image that
+// the command placed (renderer.virtual): the image is at the first cell
+// (row 0, column 0) of its placeholders.
+func (l *lineRender) placeholders(s string, col int) string {
+	id := l.r.st.image
+	if l.r.virtual == nil || id < 0 {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		c, size := utf8.DecodeRuneInString(s[i:])
+		if c != kitty.PlaceholderRune {
+			b.WriteRune(c)
+			i += size
+			l.tile.ok = false
+			continue
+		}
+		i += size
+		var marks []int
+		for len(marks) < 3 && i < len(s) {
+			d, dsize := utf8.DecodeRuneInString(s[i:])
+			n, ok := kitty.Diacritic(d)
+			if !ok {
+				break
+			}
+			marks = append(marks, n)
+			i += dsize
+		}
+		l.tile = nextTile(l.tile, id&0xffffff, marks)
+		if t := l.tile; t.ok && t.row == 0 && t.col == 0 {
+			l.virtualImage(uint32(t.high<<24|t.low), col+b.Len())
+		}
+		b.WriteByte(' ')
+	}
+	return b.String()
+}
+
+// nextTile is the tile of a placeholder cell of the image low (the
+// foreground color) with the diacritics marks, after the cell prev: those
+// left out go on from prev, as in kitty.
+func nextTile(prev tile, low int, marks []int) (t tile) {
+	t.low, t.ok = low, true
+	same := prev.ok && prev.low == low
+	switch len(marks) {
+	case 0:
+		if !same {
+			t.ok = false
+			return t
+		}
+		t.row, t.col, t.high = prev.row, prev.col+1, prev.high
+	case 1:
+		t.row = marks[0]
+		if same && prev.row == marks[0] {
+			t.col, t.high = prev.col+1, prev.high
+		}
+	case 2:
+		t.row, t.col = marks[0], marks[1]
+		if same && prev.row == t.row && prev.col+1 == t.col {
+			t.high = prev.high
+		}
+	default:
+		t.row, t.col, t.high = marks[0], marks[1], marks[2]
+	}
+	return t
+}
+
+// virtualImage adds the image of the placeholders of the image id at the
+// column col.
+func (l *lineRender) virtualImage(id uint32, col int) {
+	key := [3]int{l.index, col, int(id)}
+	n, ok := l.r.virtuals[key]
+	if !ok {
+		if n, ok = l.r.virtual(id); !ok {
+			return
+		}
+		l.r.virtuals[key] = n
+	}
+	l.images = append(l.images, imageAt{n, col})
 }
 
 // image adds the image n where the cursor is.
@@ -195,6 +298,11 @@ func (l *lineRender) addText(s string) {
 		l.reset()
 	}
 	col := l.text.Len() + 1
+	if strings.ContainsRune(s, kitty.PlaceholderRune) {
+		s = l.placeholders(s, col)
+	} else {
+		l.tile.ok = false
+	}
 	l.text.WriteString(s)
 	add := func(attr string, color int) {
 		l.spans = append(l.spans, span{col, len(s), attr, color})
@@ -324,14 +432,41 @@ func (r *renderer) escape(raw string, i int, l *lineRender) int {
 	return i + 2
 }
 
+// parseParams is the params of a CSI. The sub-params of an extended color
+// ("38:2:r:g:b", "38:2:space:r:g:b", "38:5:n", as kitten icat writes)
+// are given as params, as in "38;2;r;g;b"; the others are dropped.
 func parseParams(s string) []int {
 	if s == "" {
 		return nil
 	}
 	var out []int
 	for p := range strings.SplitSeq(s, ";") {
-		n, _ := strconv.Atoi(strings.SplitN(p, ":", 2)[0])
+		subs := strings.Split(p, ":")
+		n, _ := strconv.Atoi(subs[0])
 		out = append(out, n)
+		if len(subs) < 2 || n != 38 && n != 48 && n != 58 {
+			continue
+		}
+		switch subs[1] {
+		case "2":
+			if len(subs) >= 6 {
+				// With the color space.
+				subs = append(subs[:2], subs[3:]...)
+			}
+			if len(subs) < 5 {
+				continue
+			}
+		case "5":
+			if len(subs) < 3 {
+				continue
+			}
+		default:
+			continue
+		}
+		for _, sub := range subs[1:] {
+			v, _ := strconv.Atoi(sub)
+			out = append(out, v)
+		}
 	}
 	return out
 }
@@ -342,20 +477,34 @@ func (r *renderer) sgr(params []int) {
 	}
 	for i := 0; i < len(params); i++ {
 		p := params[i]
-		if p == 38 || p == 48 {
+		if p == 38 || p == 48 || p == 58 {
 			// 256 colors (5;n) and true colors (2;r;g;b): only the 16 of
-			// the highlights.
+			// the highlights (58: the color of underlines, none).
 			color, n := extendedColor(params[i+1:])
-			i += n
-			if p == 38 {
+			switch p {
+			case 38:
 				r.st.fg = color
-			} else {
+				r.st.image = imageColor(params[i+1 : i+1+n])
+			case 48:
 				r.st.bg = color
 			}
+			i += n
 			continue
 		}
 		r.st = r.st.with(p)
 	}
+}
+
+// imageColor is the image id of the params of an extended foreground
+// color (after 38): 5;n or 2;r;g;b (-1: none).
+func imageColor(params []int) int {
+	switch {
+	case len(params) == 2:
+		return params[1]
+	case len(params) == 4:
+		return params[1]<<16 | params[2]<<8 | params[3]
+	}
+	return -1
 }
 
 // extendedColor is the color of the params after 38 or 48 (-1: not one of
@@ -386,6 +535,7 @@ func (st style) with(p int) style {
 		st.underline = p == 4
 	case 30 <= p && p <= 37, 90 <= p && p <= 97, p == 39:
 		st.fg = sgrColor(p, 30)
+		st.image = -1
 	case 40 <= p && p <= 47, 100 <= p && p <= 107, p == 49:
 		st.bg = sgrColor(p, 40)
 	}
