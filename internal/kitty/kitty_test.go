@@ -1,0 +1,267 @@
+package kitty
+
+import (
+	"bytes"
+	"compress/zlib"
+	"encoding/base64"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func pngBytes(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.Set(x, y, color.NRGBA{uint8(x * 10), uint8(y * 10), 200, 255})
+		}
+	}
+	var b bytes.Buffer
+	if err := png.Encode(&b, img); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func seq(control, payload string) string {
+	s := "\x1b_G" + control
+	if payload != "" {
+		s += ";" + payload
+	}
+	return s + "\x1b\\"
+}
+
+// chunks of data in base64 of chunk bytes each, the first with control,
+// as kitten icat writes them.
+func chunks(control string, data []byte, chunk int) string {
+	enc := base64.StdEncoding.EncodeToString(data)
+	var b strings.Builder
+	for pos := 0; pos < len(enc); pos += chunk {
+		end := min(pos+chunk, len(enc))
+		m := "m=1"
+		if end >= len(enc) {
+			m = "m=0"
+		}
+		c := m
+		if pos == 0 {
+			c = control + "," + m
+		}
+		b.WriteString(seq(c, enc[pos:end]))
+	}
+	return b.String()
+}
+
+// write is the output of f for data written in pieces of n bytes.
+func write(f *Filter, data string, n int) string {
+	var out []byte
+	for i := 0; i < len(data); i += n {
+		out = append(out, f.Write([]byte(data[i:min(i+n, len(data))]))...)
+	}
+	return string(append(out, f.Flush()...))
+}
+
+func TestTransmitAndPlace(t *testing.T) {
+	data := pngBytes(t, 25, 50)
+	in := "before\r\n" + chunks("a=T,f=100,q=2", data, 64) + "\r\nafter\x1b[31m red\x1b[m\r\n"
+	for _, n := range []int{1, 7, 4096} {
+		f := New(10, 20, 24, 80)
+		f.BlankLines = true
+		// 3x3 cells: the cursor goes down 2 lines.
+		want := "before\r\n" + Marker(0) + "\n\n" + "\r\nafter\x1b[31m red\x1b[m\r\n"
+		if got := write(f, in, n); got != want {
+			t.Errorf("pieces of %d: %q", n, got)
+		}
+		p, ok := f.Placed(0)
+		if !ok || p.Cols != 3 || p.Rows != 3 || p.Width != 25 || p.Height != 50 ||
+			p.Image.Bounds().Dx() != 25 {
+			t.Errorf("placed %+v", p)
+		}
+		if r := f.TakeResponses(); len(r) != 0 {
+			t.Errorf("q=2 answered %q", r)
+		}
+	}
+	// Without the blank lines, the marker alone (Neovim).
+	f := New(10, 20, 24, 80)
+	if got := write(f, in, 4096); got != "before\r\n"+Marker(0)+"\r\nafter\x1b[31m red\x1b[m\r\n" {
+		t.Errorf("no blank lines: %q", got)
+	}
+}
+
+func TestQueryAndReplies(t *testing.T) {
+	f := New(9, 18, 30, 100)
+	// kitten icat: a query, then DA1 (not ours).
+	in := seq("i=31,s=1,v=1,a=q,t=d,f=24", "AAAA") + "\x1b[c" + "\x1b[16t\x1b[14t\x1b[18t\x1b[22t"
+	if got := write(f, in, 3); got != "\x1b[c\x1b[22t" {
+		t.Errorf("output %q", got)
+	}
+	want := []string{"\x1b_Gi=31;OK\x1b\\", "\x1b[6;18;9t", "\x1b[4;540;900t", "\x1b[8;30;100t"}
+	if got := f.TakeResponses(); !reflect.DeepEqual(got, want) {
+		t.Errorf("responses %q", got)
+	}
+	// An error is told, but with q=2; nothing without an id.
+	write(f, seq("i=5,a=T,f=100", "AAAA")+seq("i=6,a=T,f=100,q=2", "AAAA")+seq("a=T,f=100", "AAAA"), 100)
+	r := f.TakeResponses()
+	if len(r) != 1 || !strings.HasPrefix(r[0], "\x1b_Gi=5;EINVAL:") {
+		t.Errorf("errors %q", r)
+	}
+	// Without the size of a cell, CSI 16t is not answered.
+	f = New(0, 0, 24, 80)
+	if got := write(f, "\x1b[16t", 10); got != "\x1b[16t" || len(f.TakeResponses()) != 0 {
+		t.Errorf("no cell size: %q", got)
+	}
+}
+
+func TestRawCompressedAndPlace(t *testing.T) {
+	// 2x1 RGB, zlib compressed; a=t then a=p with a size in cells.
+	var z bytes.Buffer
+	zw := zlib.NewWriter(&z)
+	zw.Write([]byte{255, 0, 0, 0, 255, 0})
+	zw.Close()
+	f := New(10, 20, 24, 80)
+	f.BlankLines = true
+	in := chunks("a=t,f=24,s=2,v=1,o=z,i=7", z.Bytes(), 8) + "x" + seq("a=p,i=7,c=4,r=2", "") + "y" +
+		seq("a=p,i=8", "")
+	if got := write(f, in, 5); got != "x"+Marker(0)+"\ny" {
+		t.Errorf("output %q", got)
+	}
+	p, _ := f.Placed(0)
+	if p.Width != 40 || p.Height != 40 || p.Cols != 4 || p.Rows != 2 {
+		t.Errorf("placed %+v", p)
+	}
+	if c := p.Image.(*image.NRGBA).Pix; !bytes.Equal(c, []byte{255, 0, 0, 255, 0, 255, 0, 255}) {
+		t.Errorf("pixels %v", c)
+	}
+	want := []string{"\x1b_Gi=7;OK\x1b\\", "\x1b_Gi=8;ENOENT:image not found\x1b\\"}
+	if got := f.TakeResponses(); !reflect.DeepEqual(got, want) {
+		t.Errorf("responses %q", got)
+	}
+}
+
+func TestSize(t *testing.T) {
+	f := New(10, 20, 24, 80)
+	img := image.NewNRGBA(image.Rect(0, 0, 100, 50))
+	for _, tc := range []struct{ cols, rows, w, h, c, r int }{
+		{0, 0, 100, 50, 10, 3},
+		{5, 0, 50, 25, 5, 2},
+		{0, 1, 40, 20, 4, 1},
+		{3, 4, 30, 80, 3, 4},
+	} {
+		p := f.size(img, tc.cols, tc.rows)
+		if p.Width != tc.w || p.Height != tc.h || p.Cols != tc.c || p.Rows != tc.r {
+			t.Errorf("%d x %d: %+v", tc.cols, tc.rows, p)
+		}
+	}
+	// A part of it (x, y, w, h); no cursor movement (C=1).
+	f.BlankLines = true
+	in := chunks("a=T,f=100,x=5,y=10,w=10,h=30,C=1", pngBytes(t, 25, 50), 4096)
+	if got := write(f, in, 4096); got != Marker(0) {
+		t.Errorf("C=1: %q", got)
+	}
+	if p, _ := f.Placed(0); p.Image.Bounds() != image.Rect(5, 10, 15, 40) || p.Rows != 2 {
+		t.Errorf("part %+v", p)
+	}
+}
+
+func TestFiles(t *testing.T) {
+	data := pngBytes(t, 4, 4)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "img.png")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	enc := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	f := New(10, 20, 24, 80)
+	write(f, seq("a=T,t=f,f=100,i=1", enc(path)), 4096)
+	if _, ok := f.Placed(0); !ok {
+		t.Fatalf("t=f: %q", f.TakeResponses())
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Error("t=f removed the file")
+	}
+	// t=t: removed only in a directory of temporary files, with
+	// "tty-graphics-protocol" in its name.
+	tmp, err := os.CreateTemp("", "tty-graphics-protocol-*.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp.Write(data)
+	tmp.Close()
+	defer os.Remove(tmp.Name())
+	write(f, seq("a=T,t=t,f=100,i=2", enc(tmp.Name())), 4096)
+	if _, ok := f.Placed(1); !ok {
+		t.Fatalf("t=t: %q", f.TakeResponses())
+	}
+	if _, err := os.Stat(tmp.Name()); !os.IsNotExist(err) {
+		t.Error("t=t kept the temporary file")
+	}
+	write(f, seq("a=T,t=t,f=100,i=3", enc(path)), 4096)
+	if _, err := os.Stat(path); err != nil {
+		t.Error("t=t removed a file not temporary")
+	}
+	// Not there: an error.
+	write(f, seq("a=T,t=f,f=100,i=4", enc(filepath.Join(dir, "none"))), 4096)
+	if r := f.TakeResponses(); len(r) != 4 || !strings.HasPrefix(r[3], "\x1b_Gi=4;EINVAL:") {
+		t.Errorf("responses %q", r)
+	}
+}
+
+func TestPassThrough(t *testing.T) {
+	f := New(10, 20, 24, 80)
+	// Other sequences, an OSC, an APC not of the graphics, unicode
+	// placeholders (U=1: not placed here), and an ESC at the end.
+	ph := chunks("a=T,f=100,U=1,i=9,c=2,r=1", pngBytes(t, 2, 2), 4096)
+	in := "a\x1b]0;title\x07b\x1b_Xother\x1b\\c\x1b[1;2Hd" + ph + "e\x1b"
+	if got := write(f, in, 2); got != strings.Replace(in, ph, "", 1) {
+		t.Errorf("output %q", got)
+	}
+	if _, ok := f.Placed(0); ok {
+		t.Error("U=1 placed")
+	}
+	for _, s := range []string{Marker(12), fmt.Sprintf("\x1b_goda-term-image=%d\x1b\\", 3)} {
+		n, ok := ParseMarker(s[2 : len(s)-2])
+		if !ok || s != Marker(n) {
+			t.Errorf("marker %q: %d %v", s, n, ok)
+		}
+	}
+	if _, ok := ParseMarker("Gi=1"); ok {
+		t.Error("not a marker")
+	}
+}
+
+func TestPlaceholders(t *testing.T) {
+	got := Placeholders(3, 2)
+	want := []string{"\U0010EEEE̅\U0010EEEE\U0010EEEE", "\U0010EEEE̍\U0010EEEE\U0010EEEE"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%q", got)
+	}
+	if MaxPlaceholderRows != 297 || len(Placeholders(1, 1000)) != 297 {
+		t.Errorf("rows %d", MaxPlaceholderRows)
+	}
+}
+
+// kitten icat: its queries, the payload of the files without the padding
+// of base64 (the decoding of ng's internal/kitty needed more room for it,
+// and panicked).
+func TestUnpadded(t *testing.T) {
+	for _, n := range []int{1, 2, 4, 5, 47} {
+		data := bytes.Repeat([]byte{'x'}, n)
+		enc := strings.TrimRight(base64.StdEncoding.EncodeToString(data), "=")
+		raw, err := base64Decode([]byte(enc))
+		if err != nil || !bytes.Equal(raw, data) {
+			t.Errorf("%d: %q %v", n, raw, err)
+		}
+	}
+	f := New(8, 16, 24, 80)
+	write(f, seq("a=q,f=24,t=t,s=1,v=1,S=47,i=2",
+		"L2Rldi9zaG0va2l0dHktdHR5LWdyYXBoaWNzLXByb3RvY29sLTI5MDI3NjQzMzQ"), 4096)
+	if r := f.TakeResponses(); len(r) != 1 || !strings.HasPrefix(r[0], "\x1b_Gi=2;EINVAL:") {
+		t.Errorf("responses %q", r)
+	}
+}
