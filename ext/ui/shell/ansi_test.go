@@ -3,6 +3,8 @@ package shell
 import (
 	"reflect"
 	"testing"
+
+	"github.com/Shougo/goda-term-ui-shell.vim/internal/kitty"
 )
 
 func lines(r *renderer) []string {
@@ -62,5 +64,29 @@ func TestRenderer(t *testing.T) {
 	}
 	if got := r.lines[0].spans; !reflect.DeepEqual(got, []span{{3, 1, "fg", 9}}) {
 		t.Errorf("256 %+v", got)
+	}
+}
+
+// The images at their markers (kitty.Filter): their lines are kept, a
+// line written in pieces too.
+func TestRendererImages(t *testing.T) {
+	r := newRenderer()
+	r.write("before\r\nab" + kitty.Marker(0) + "\n\nnext ")
+	if r.complete() != 3 {
+		t.Errorf("complete %d", r.complete())
+	}
+	r.write("line " + kitty.Marker(1))
+	r.write(" more\n")
+	if got := lines(r); !reflect.DeepEqual(got, []string{"before", "ab", "", "next line  more"}) {
+		t.Fatalf("lines %q", got)
+	}
+	if r.complete() != 4 || !reflect.DeepEqual(r.anchors, map[int]int{0: 1, 1: 3}) {
+		t.Errorf("complete %d, anchors %v", r.complete(), r.anchors)
+	}
+	if got := r.lines[1].images; !reflect.DeepEqual(got, []imageAt{{0, 3}}) {
+		t.Errorf("images %+v", got)
+	}
+	if got := r.lines[3].images; !reflect.DeepEqual(got, []imageAt{{1, 11}}) {
+		t.Errorf("images %+v", got)
 	}
 }

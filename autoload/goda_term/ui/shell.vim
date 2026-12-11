@@ -59,6 +59,10 @@ function! goda_term#ui#shell#_new(name, params) abort
     autocmd BufEnter <buffer> call s:entered(bufnr('%'))
   augroup END
   setlocal filetype=goda-term-shell
+  if has('nvim')
+    " The size of a cell, for the images (the answer comes later).
+    lua require('goda_term.ui.shell.image').query()
+  endif
   return bufnr
 endfunction
 
@@ -95,7 +99,7 @@ function! goda_term#ui#shell#_new_command_line(bufnr, params, command_line) abor
   endif
   let [first; rest] = split(a:command_line, "\n", 1)
   let prompt_lines = user_prompts + [prompt . first] + rest
-  if last ==# '' || last ==# prompt
+  if last ==# prompt || s:last_empty(a:bufnr)
     call setbufline(a:bufnr, '$', prompt_lines)
   else
     call appendbufline(a:bufnr, '$', prompt_lines)
@@ -290,7 +294,7 @@ endfunction
 " there (a list of commands that write nothing leaves no empty lines).
 " Returns that line.
 function! goda_term#ui#shell#_running(bufnr) abort
-  if getbufoneline(a:bufnr, '$') !=# ''
+  if !s:last_empty(a:bufnr)
         \ || getbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', 0) > 0
     call appendbufline(a:bufnr, '$', '')
   endif
@@ -359,7 +363,7 @@ endfunction
 " it. On the last line when it is empty (the line of the output of a command
 " that wrote nothing on it), as a terminal writes.
 function! goda_term#ui#shell#_message(bufnr, msg) abort
-  if getbufoneline(a:bufnr, '$') ==# ''
+  if s:last_empty(a:bufnr)
     call setbufline(a:bufnr, '$', a:msg)
   else
     call appendbufline(a:bufnr, '$', a:msg)
@@ -378,6 +382,46 @@ function! goda_term#ui#shell#_cd(dir) abort
   let t:goda_term_ui_last_directory = a:dir
   call chdir(a:dir)
   doautocmd <nomodeline> DirChanged
+endfunction
+
+" How the images of the output of {bufnr} are shown, before a command
+" starts: {} when they are not; otherwise "cell" (the size of a cell in
+" pixels), "format" ("rgba" or "png") and "blankLines" (see
+" goda_term#ui#shell#_image()).
+function! goda_term#ui#shell#_image_info(bufnr) abort
+  return has('nvim')
+        \ ? luaeval("require('goda_term.ui.shell.image').info()")
+        \ : goda_term#ui#shell#image#Info(a:bufnr)
+endfunction
+
+" Shows the image that a command showed (kitty graphics protocol) at the
+" column {col} of the line {lnum}: {image} has "data" (in base64),
+" "width" and "height" (pixels), "cols" and "rows" (cells), and
+" "placeholders" in Neovim. In Vim, data are the pixels (RGBA) at the size
+" shown, over the blank lines under the line (blankLines); in Neovim, PNG
+" in virtual lines.
+function! goda_term#ui#shell#_image(bufnr, lnum, col, image) abort
+  if !bufexists(a:bufnr)
+    return
+  endif
+  if has('nvim')
+    call luaeval("require('goda_term.ui.shell.image').show(_A[1], _A[2], _A[3], _A[4])",
+          \ [a:bufnr, a:lnum, a:col, a:image])
+  else
+    call goda_term#ui#shell#image#Show(a:bufnr, a:lnum, a:col, a:image)
+  endif
+  " (Its lines are not empty lines where the next output goes.)
+  call setbufvar(a:bufnr, 'goda_term_ui_shell_image_end',
+        \ a:lnum + (has('nvim') ? 0 : a:image.rows - 1))
+  redraw
+endfunction
+
+" The last line of {bufnr} is empty, without an image on it (whose line or
+" blank lines are output): what comes next is written there.
+function! s:last_empty(bufnr) abort
+  return getbufoneline(a:bufnr, '$') ==# ''
+        \ && getbufinfo(a:bufnr)[0].linecount
+        \    > getbufvar(a:bufnr, 'goda_term_ui_shell_image_end', 0)
 endfunction
 
 " The width of the window of {bufnr}, for the size of the terminal.

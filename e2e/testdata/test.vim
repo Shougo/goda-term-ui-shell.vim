@@ -203,6 +203,33 @@ function! s:shell() abort
     bwipeout!
     execute 'buffer' shell
 
+    if has('nvim')
+      " goda_term#ui#shell#_image() itself: the placeholders of the image,
+      " its first row over its line when nothing is after it there, the
+      " others in virtual lines (at its column).
+      new
+      call setline(1, ['ab', 'xy'])
+      let image = #{data: 'AAAA', width: 1, height: 1, cols: 2, rows: 2,
+            \ format: 'png', placeholders: ['r0', 'r1']}
+      call goda_term#ui#shell#_image(bufnr('%'), 1, 3, image)
+      call goda_term#ui#shell#_image(bufnr('%'), 2, 2, image)
+      let ns = nvim_get_namespaces()['goda_term_ui_shell_image']
+      let marks = nvim_buf_get_extmarks(0, ns, 0, -1, #{details: v:true})
+            \ ->map({ _, m -> [m[1], m[2], get(m[3], 'virt_text', []),
+            \                  get(m[3], 'virt_lines', [])] })
+      " (A group of its own for each: the id is its color.)
+      let group = get(get(get(marks, 0, []), 2, []), 0, ['', ''])[1]
+      let group2 = get(get(get(get(marks, 1, []), 3, []), 0, []), 1, ['', ''])[1]
+      call s:check('image placeholders', marks, [
+            \ [0, 2, [['r0', group]], [[['  '], ['r1', group]]]],
+            \ [1, 1, [], [[[' '], ['r0', group2]], [[' '], ['r1', group2]]]],
+            \ ])
+      call s:check('image ids', [nvim_get_hl(0, #{name: group}).fg, group !=# group2 ? 'differ' : 'same'],
+            \ [str2nr(matchstr(group, '\d\+$')), 'differ'])
+      bwipeout!
+      execute 'buffer' shell
+    endif
+
     " An alias, an error, and one that is not there.
     call goda_term#ui#do_action('send', #{str: 'greet'})
     call s:wait('index(getline(1, "$"), "aliased") >= 0 && getline("$") ==# "% "')

@@ -166,6 +166,30 @@ The output is that of a line printer: a line overwritten by "\r" and some
 escape sequences (a progress bar) is overwritten; the other escape sequences
 are dropped.  Full-screen programs are for |goda-term-ui-terminal|.
 
+						*goda-term-ui-shell-images*
+The images a command shows with the kitty graphics protocol (kitten icat)
+are shown in the buffer, at the line where it showed them:
+- Vim: in a popup (|popup-image|; Vim with |+image_popup|, and an image
+  backend: 'imageprotocol', the GUI), over blank lines under the line, as
+  many as the image has rows (the cursor of a terminal moves down to its
+  last row).  It moves with the line; it is hidden once its first line
+  is scrolled out of the window.
+- Neovim: in virtual lines under the line (its first row on the line
+  when nothing is after it there), with the Unicode placeholders of the
+  protocol, that the terminal of Neovim draws as the image: kitty,
+  Ghostty, ng (and 'termguicolors': the image id is the color of the
+  placeholders).  Without a UI on a terminal (headless), there are none.
+  In a terminal that does not know the placeholders (WezTerm), they show
+  as unknown characters.
+The pseudo terminal has the size of a cell in pixels (that of the TIOCGWINSZ
+ioctl, CSI 14t, 16t and 18t): |getcellpixels()| in Vim; in Neovim, the
+answer of the terminal to CSI 16t (asked when the buffer is made: 10x20
+until it answers).  The images are sent directly, in files (t=f, t=t),
+and in shared memory (t=s, Linux); PNG and raw RGB(A), zlib compressed or
+not.  Not supported: deleting images (what was shown stays in the
+output), animations, and the placeholders of a command (kitten icat
+inside tmux): they are text, without their colors.
+
 PARAMS                                              *goda-term-ui-shell-params*
 
 aliases			(dict)

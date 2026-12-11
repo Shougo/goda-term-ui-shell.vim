@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/Shougo/goda-term-ui-shell.vim/internal/kitty"
 )
 
 // The output of a command, as lines with the highlights of their ANSI
@@ -13,7 +15,8 @@ import (
 // the escape sequences are dropped (full-screen programs are for the UI
 // terminal).  After \r or CSI G the line is overwritten only by text: with
 // none (git diff ends a line of CRLF with "\r" and an SGR) it stays, as in
-// a terminal.
+// a terminal. The images are those that internal/kitty took out of the
+// output, at their markers.
 
 // attr is what a span highlights: "fg", "bg" (with a color 0-15), "bold",
 // "italic", "underline".
@@ -24,8 +27,15 @@ type span struct {
 }
 
 type outLine struct {
-	text  string
-	spans []span
+	text   string
+	spans  []span
+	images []imageAt
+}
+
+// imageAt is the image n of the kitty.Filter, at the column col (in bytes,
+// from 1) of its line.
+type imageAt struct {
+	n, col int
 }
 
 type style struct {
@@ -46,9 +56,11 @@ type renderer struct {
 	pendingSt style
 	// dirty is the first line changed since the last take.
 	dirty int
+	// anchors are the lines of the images (by their n).
+	anchors map[int]int
 }
 
-func newRenderer() *renderer { return &renderer{st: plain} }
+func newRenderer() *renderer { return &renderer{st: plain, anchors: map[int]int{}} }
 
 func (r *renderer) touch(i int) {
 	if i < r.dirty {
@@ -81,19 +93,30 @@ func (r *renderer) write(data string) {
 func (r *renderer) add(raw string) {
 	l, up := r.render(strings.TrimRight(raw, "\r"))
 	n := len(r.lines)
+	i := n
 	switch {
 	case up > 0 && n > 0:
-		i := max(n-up, 0)
+		i = max(n-up, 0)
 		r.lines = r.lines[:i+1]
 		r.lines[i] = l
-		r.touch(i)
-	case n > 0 && isProgressOverwriteLine(r.lines[n-1].text, l.text):
-		r.lines[n-1] = l
-		r.touch(n - 1)
+	case n > 0 && len(l.images) == 0 && isProgressOverwriteLine(r.lines[n-1].text, l.text):
+		i = n - 1
+		r.lines[i] = l
 	default:
 		r.lines = append(r.lines, l)
-		r.touch(n)
 	}
+	r.touch(i)
+	for _, img := range l.images {
+		r.anchors[img.n] = i
+	}
+}
+
+// complete is the number of the lines ended (the last one may not be).
+func (r *renderer) complete() int {
+	if r.partial {
+		return len(r.lines) - 1
+	}
+	return len(r.lines)
 }
 
 // take is the lines changed since the last take: from the index first.
@@ -119,7 +142,7 @@ func (r *renderer) render(raw string) (outLine, int) {
 		l.addText(raw[start:i])
 		switch c {
 		case '\x1b':
-			i = r.escape(raw, i, l.csi)
+			i = r.escape(raw, i, &l)
 		case '\r':
 			l.home = true
 			i++
@@ -132,14 +155,15 @@ func (r *renderer) render(raw string) (outLine, int) {
 		start = i
 	}
 	l.addText(raw[start:])
-	return outLine{l.text.String(), l.spans}, l.up
+	return outLine{l.text.String(), l.spans, l.images}, l.up
 }
 
 // lineRender is the rendering of a line: its text and spans so far.
 type lineRender struct {
-	r     *renderer
-	text  strings.Builder
-	spans []span
+	r      *renderer
+	text   strings.Builder
+	spans  []span
+	images []imageAt
 	// up: the lines up it overwrites (CSI A).
 	up int
 	// home: the cursor is back at the start of the line (\r, CSI G), and
@@ -150,7 +174,16 @@ type lineRender struct {
 func (l *lineRender) reset() {
 	l.text.Reset()
 	l.spans = nil
+	l.images = nil
 	l.home = false
+}
+
+// image adds the image n where the cursor is.
+func (l *lineRender) image(n int) {
+	if l.home {
+		l.reset()
+	}
+	l.images = append(l.images, imageAt{n, l.text.Len() + 1})
 }
 
 // addText adds s, with the attributes of now.
@@ -237,9 +270,8 @@ func clip(spans []span, n int) []span {
 }
 
 // escape handles the escape sequence at raw[i] (ESC), and returns the
-// index after it; f gets the final byte and the params of a CSI other than
-// SGR.
-func (r *renderer) escape(raw string, i int, f func(byte, []int)) int {
+// index after it; l gets the CSI other than SGR, and the images.
+func (r *renderer) escape(raw string, i int, l *lineRender) int {
 	if i+1 >= len(raw) {
 		return len(raw)
 	}
@@ -258,7 +290,7 @@ func (r *renderer) escape(raw string, i int, f func(byte, []int)) int {
 		if raw[j] == 'm' && !private {
 			r.sgr(params)
 		} else if !private {
-			f(raw[j], params)
+			l.csi(raw[j], params)
 		}
 		return j + 1
 	case ']', 'P', '_', '^':
@@ -268,6 +300,9 @@ func (r *renderer) escape(raw string, i int, f func(byte, []int)) int {
 				return j + 1
 			}
 			if raw[j] == '\x1b' && j+1 < len(raw) && raw[j+1] == '\\' {
+				if n, ok := kitty.ParseMarker(raw[i+2 : j]); ok && raw[i+1] == '_' {
+					l.image(n)
+				}
 				return j + 2
 			}
 		}

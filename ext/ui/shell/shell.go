@@ -23,6 +23,7 @@ import (
 
 	"github.com/Shougo/goda.vim/sdk"
 
+	"github.com/Shougo/goda-term-ui-shell.vim/internal/kitty"
 	"github.com/Shougo/goda-term-ui-shell.vim/internal/pty"
 	"github.com/Shougo/goda-term.vim/term"
 )
@@ -623,7 +624,12 @@ func (t *instance) start(ctx context.Context, h sdk.Host, in *interp, stages []p
 	if v, err := h.Call(ctx, "goda_term#ui#shell#_width", bufnr); err == nil && toInt(v) > 0 {
 		cols = toInt(v)
 	}
-	j, err := pty.StartPipeline(ps, pty.Options{Dir: cwd, Cols: cols})
+	info := getImageInfo(ctx, h, bufnr)
+	opts := pty.Options{Dir: cwd, Rows: termRows, Cols: cols}
+	if info.ok {
+		opts.Width, opts.Height = cols*info.cellWidth, termRows*info.cellHeight
+	}
+	j, err := pty.StartPipeline(ps, opts)
 	if err != nil {
 		printError(ctx, h, err.Error())
 		return 127, nil
@@ -650,7 +656,7 @@ func (t *instance) start(ctx context.Context, h sdk.Host, in *interp, stages []p
 		j.Close()
 		return 0, err
 	}
-	go t.output(h, p, in, j, bufnr, toInt(v)-1)
+	go t.output(h, p, in, j, bufnr, toInt(v)-1, info, cols)
 	return 0, nil
 }
 
@@ -663,11 +669,14 @@ func status(ok bool) int {
 }
 
 // output writes what the command j (of the commands of in) writes after
-// the line promptLine.
-func (t *instance) output(h sdk.Host, p Params, in *interp, j *pty.Pty, bufnr, promptLine int) {
+// the line promptLine, with the images it shows as info says (in a
+// terminal of cols columns).
+func (t *instance) output(h sdk.Host, p Params, in *interp, j *pty.Pty, bufnr, promptLine int,
+	info imageInfo, cols int) {
 	ctx := context.Background()
 	o := &outputWriter{t: t, h: h, p: p, in: in, quiet: in.quiet > 0, j: j, bufnr: bufnr,
-		promptLine: promptLine, r: newRenderer()}
+		promptLine: promptLine, r: newRenderer(), info: info, kitty: info.filter(cols),
+		shown: map[int]bool{}}
 	var err error
 	if o.password, err = regexp.Compile(p.PasswordPattern); err != nil {
 		printError(ctx, h, "passwordPattern: "+err.Error())
@@ -689,7 +698,13 @@ loop:
 			o.flush(ctx)
 		}
 	}
+	if o.kitty != nil {
+		o.r.write(string(o.kitty.Flush()))
+	}
 	o.flush(ctx)
+	if o.ours() {
+		o.showImages(ctx, true)
+	}
 	o.end(ctx)
 }
 
@@ -732,6 +747,11 @@ type outputWriter struct {
 	da1        da1Scanner
 	// password: the prompt of a password (passwordPattern; nil: none).
 	password *regexp.Regexp
+	// The images it shows (kitty: nil when the editor does not), and
+	// those shown already (by the n of kitty).
+	info  imageInfo
+	kitty *kitty.Filter
+	shown map[int]bool
 }
 
 // ours: the command is still that of the buffer (a new prompt ends it, and
@@ -742,9 +762,17 @@ func (o *outputWriter) ours() bool {
 	return o.t.job == o.j
 }
 
-// write renders c, answers the device attributes it asks (DA1), and asks a
-// password it prompts for.
+// write renders c, answers the device attributes it asks (DA1) and what
+// kitty answers, and asks a password it prompts for.
 func (o *outputWriter) write(ctx context.Context, c string) {
+	if o.kitty != nil {
+		c = string(o.kitty.Write([]byte(c)))
+		if rs := o.kitty.TakeResponses(); len(rs) > 0 && o.j.Terminal() {
+			if _, err := o.j.Write([]byte(strings.Join(rs, ""))); err != nil {
+				log.Printf("goda-term: %v", err)
+			}
+		}
+	}
 	o.r.write(c)
 	if n := o.da1.count(c); n > 0 && o.j.Terminal() {
 		if _, err := o.j.Write([]byte(strings.Repeat(da1Reply, n))); err != nil {
@@ -780,7 +808,9 @@ func (o *outputWriter) flush(ctx context.Context) {
 	}
 	if _, err := o.h.Call(ctx, "goda_term#ui#shell#_flush", o.bufnr, o.promptLine+1+first, texts, hls); err != nil {
 		log.Printf("goda-term: %v", err)
+		return
 	}
+	o.showImages(ctx, false)
 }
 
 // end waits for the command, says how it exited, and gives its exit code
