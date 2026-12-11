@@ -265,3 +265,37 @@ func TestUnpadded(t *testing.T) {
 		t.Errorf("responses %q", r)
 	}
 }
+
+// kitten icat in tmux: the commands in the passthrough of tmux, a virtual
+// placement whose placeholders it writes (Virtual).
+func TestTmuxVirtual(t *testing.T) {
+	tmux := func(s string) string {
+		return "\x1bPtmux;" + strings.ReplaceAll(s, "\x1b", "\x1b\x1b") + "\x1b\\"
+	}
+	data := pngBytes(t, 30, 20)
+	in := "a" + tmux(chunks("a=T,q=2,f=100,U=1,i=64825170,c=8,r=3", data, 64)) + "b" +
+		tmux(seq("a=q,i=5,f=24,s=1,v=1", "AAAA")) + "\x1bPother\x1b\\c"
+	for _, n := range []int{1, 5, 4096} {
+		f := New(10, 20, 24, 80)
+		if got := write(f, in, n); got != "ab\x1bPother\x1b\\c" {
+			t.Errorf("pieces of %d: %q", n, got)
+		}
+		if r := f.TakeResponses(); !reflect.DeepEqual(r, []string{"\x1b_Gi=5;OK\x1b\\"}) {
+			t.Errorf("responses %q", r)
+		}
+		if _, ok := f.Placed(0); ok {
+			t.Error("placed before its placeholders")
+		}
+		if _, ok := f.Virtual(1); ok {
+			t.Error("virtual of another image")
+		}
+		m, ok := f.Virtual(64825170)
+		p, _ := f.Placed(m)
+		if !ok || m != 0 || !p.Lines || p.Cols != 8 || p.Rows != 3 || p.Image.Bounds().Dx() != 30 {
+			t.Errorf("virtual %d %v %+v", m, ok, p)
+		}
+	}
+	if n, ok := Diacritic(0x0310); !ok || n != 3 {
+		t.Errorf("diacritic %d %v", n, ok)
+	}
+}

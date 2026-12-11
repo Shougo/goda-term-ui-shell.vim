@@ -28,6 +28,13 @@ func Placeholders(cols, rows int) []string {
 	return lines
 }
 
+// Diacritic is the number of the diacritic r of placeholders (ok: it is
+// one).
+func Diacritic(r rune) (n int, ok bool) {
+	n, ok = diacriticIndex[r]
+	return n, ok
+}
+
 // MaxPlaceholderRows is the number of the diacritics.
 var MaxPlaceholderRows = len(diacritics)
 
@@ -66,3 +73,11 @@ var diacritics = []rune{
 	0xFE24, 0xFE25, 0xFE26, 0x10A0F, 0x10A38, 0x1D185, 0x1D186, 0x1D187, 0x1D188, 0x1D189,
 	0x1D1AA, 0x1D1AB, 0x1D1AC, 0x1D1AD, 0x1D242, 0x1D243, 0x1D244,
 }
+
+var diacriticIndex = func() map[rune]int {
+	m := make(map[rune]int, len(diacritics))
+	for i, r := range diacritics {
+		m[r] = i
+	}
+	return m
+}()

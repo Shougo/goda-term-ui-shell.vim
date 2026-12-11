@@ -12,10 +12,11 @@
 // data, zlib compressed or not (o=z), directly (t=d), in a file (t=f), a
 // temporary file (t=t) or a shared memory object (t=s, where it is a file
 // in /dev/shm), in chunks (m=1); a=t, a=T, a=p, a=q, with the size in
-// cells (c, r) and the part of the image (x, y, w, h). Not supported: the
-// deletion (a=d: what was shown stays in the output), animations, the
-// Unicode placeholders of the command (U=1), and the offsets in a cell
-// (X, Y).
+// cells (c, r) and the part of the image (x, y, w, h); virtual placements
+// (U=1) for the Unicode placeholders that the command writes (Virtual);
+// the sequences in the passthrough of tmux (kitten icat in tmux). Not
+// supported: the deletion (a=d: what was shown stays in the output),
+// animations, and the offsets in a cell (X, Y).
 package kitty
 
 import (
@@ -42,6 +43,9 @@ type Placed struct {
 	Width, Height int
 	// Cols and Rows are the cells it covers.
 	Cols, Rows int
+	// Lines: it is at placeholders that the command wrote (Virtual), in
+	// Rows lines of the output.
+	Lines bool
 }
 
 // markerPrefix starts the marker of an image in the output: an APC that
@@ -76,6 +80,7 @@ type Filter struct {
 	BlankLines bool
 
 	images  map[uint32]image.Image
+	virtual map[uint32]Placed
 	placed  []Placed
 	nextID  uint32
 	pending []byte
@@ -92,7 +97,7 @@ type Filter struct {
 // cellHeight pixels.
 func New(cellWidth, cellHeight, rows, cols int) *Filter {
 	return &Filter{CellWidth: cellWidth, CellHeight: cellHeight, Rows: rows, Cols: cols,
-		images: map[uint32]image.Image{}}
+		images: map[uint32]image.Image{}, virtual: map[uint32]Placed{}}
 }
 
 // Write is data without the graphics commands and the queries it answers
@@ -104,7 +109,17 @@ func (f *Filter) Write(data []byte) []byte {
 		buf = append(f.pending, data...)
 		f.pending = nil
 	}
-	out := make([]byte, 0, len(buf))
+	out, rest := f.process(buf)
+	if len(rest) > 0 {
+		f.pending = slices.Clone(rest)
+	}
+	return out
+}
+
+// process is buf without the graphics commands, and the sequence it ends
+// with before it is complete (rest).
+func (f *Filter) process(buf []byte) (out, rest []byte) {
+	out = make([]byte, 0, len(buf))
 	start := 0
 	for i := 0; i < len(buf); {
 		if buf[i] != 0x1b {
@@ -113,9 +128,7 @@ func (f *Filter) Write(data []byte) []byte {
 		}
 		n, repl, complete := f.escape(buf[i:])
 		if !complete {
-			out = append(out, buf[start:i]...)
-			f.pending = slices.Clone(buf[i:])
-			return out
+			return append(out, buf[start:i]...), buf[i:]
 		}
 		if repl != nil {
 			out = append(out, buf[start:i]...)
@@ -124,7 +137,7 @@ func (f *Filter) Write(data []byte) []byte {
 		}
 		i += n
 	}
-	return append(out, buf[start:]...)
+	return append(out, buf[start:]...), nil
 }
 
 // escape reads the sequence at the start of b (b[0] == ESC): its length,
@@ -135,6 +148,16 @@ func (f *Filter) escape(b []byte) (n int, repl []byte, complete bool) {
 		return 0, nil, false
 	}
 	switch {
+	case b[1] == 'P' && bytes.HasPrefix(tmuxPrefix, b[:min(len(b), len(tmuxPrefix))]):
+		if len(b) < len(tmuxPrefix) {
+			return 0, nil, false
+		}
+		inner, n, complete := tmuxPassthrough(b)
+		if !complete {
+			return 0, nil, false
+		}
+		repl, _ := f.process(inner)
+		return n, repl, true
 	case b[1] == '_' && b[2] == 'G':
 		end, n, complete := stringEnd(b)
 		if !complete {
@@ -157,6 +180,31 @@ func (f *Filter) escape(b []byte) (n int, repl []byte, complete bool) {
 		return 0, nil, false
 	}
 	return 1, nil, true
+}
+
+// tmuxPrefix starts what a program writes for the terminal tmux runs in
+// (kitten icat does it in tmux, where TMUX is set): DCS "tmux;", with the
+// ESC of the sequence written twice, and ST.
+var tmuxPrefix = []byte("\x1bPtmux;")
+
+// tmuxPassthrough is the sequence in the passthrough that b starts with,
+// n its length. complete is false if b ends before it does.
+func tmuxPassthrough(b []byte) (inner []byte, n int, complete bool) {
+	for i := len(tmuxPrefix); i < len(b); i++ {
+		if b[i] != 0x1b {
+			continue
+		}
+		if i+1 >= len(b) {
+			return nil, 0, false
+		}
+		switch b[i+1] {
+		case 0x1b:
+			i++
+		case '\\':
+			return bytes.ReplaceAll(b[len(tmuxPrefix):i], []byte("\x1b\x1b"), []byte("\x1b")), i + 2, true
+		}
+	}
+	return nil, 0, false
 }
 
 // maxCSI is the length of the longest CSI it reads (they are short).
@@ -312,10 +360,6 @@ func (f *Filter) respond(s string) { f.responses = append(f.responses, s) }
 // place shows img (a=T, a=p), and is the marker of it with what moves the
 // cursor after it.
 func (f *Filter) place(c map[string]string, img image.Image) string {
-	if num(c, "U") == 1 {
-		// The command writes placeholders itself.
-		return ""
-	}
 	b := img.Bounds()
 	if x, y, w, h := num(c, "x"), num(c, "y"), num(c, "w"), num(c, "h"); x > 0 || y > 0 || w > 0 || h > 0 {
 		r := image.Rect(b.Min.X+x, b.Min.Y+y, b.Max.X, b.Max.Y)
@@ -333,6 +377,15 @@ func (f *Filter) place(c map[string]string, img image.Image) string {
 		}
 	}
 	p := f.size(img, num(c, "c"), num(c, "r"))
+	if num(c, "U") == 1 {
+		// A virtual placement: the command writes its placeholders
+		// (Virtual).
+		if id := uint32(num(c, "i")); id != 0 {
+			p.Lines = true
+			f.virtual[id] = p
+		}
+		return ""
+	}
 	f.placed = append(f.placed, p)
 	s := Marker(len(f.placed) - 1)
 	if f.BlankLines && num(c, "C") != 1 && p.Rows > 1 {
@@ -360,6 +413,18 @@ func (f *Filter) size(img image.Image, cols, rows int) Placed {
 	}
 	return Placed{Image: img, Width: w, Height: h,
 		Cols: max(cols, (w+cw-1)/cw), Rows: max(rows, (h+ch-1)/ch)}
+}
+
+// Virtual is a new image (as those of the markers) of the virtual
+// placement of the image id (U=1), whose placeholders the command writes:
+// ok is false when there is none.
+func (f *Filter) Virtual(id uint32) (n int, ok bool) {
+	p, ok := f.virtual[id]
+	if !ok {
+		return 0, false
+	}
+	f.placed = append(f.placed, p)
+	return len(f.placed) - 1, true
 }
 
 // Placed is the image of the marker n.
