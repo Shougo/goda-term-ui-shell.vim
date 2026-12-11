@@ -238,6 +238,17 @@ func (l *lineRender) csi(final byte, params []int) {
 		l.reset()
 	case 'J':
 		l.reset()
+	case 'C':
+		// Forward: spaces (kitten icat centers an image with "\r" and
+		// CSI C). After "\r", over the line as text after it.
+		n := 1
+		if len(params) > 0 && params[0] > 1 {
+			n = params[0]
+		}
+		if l.home {
+			l.reset()
+		}
+		l.text.WriteString(strings.Repeat(" ", n))
 	}
 }
 

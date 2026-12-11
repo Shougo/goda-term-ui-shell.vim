@@ -65,6 +65,15 @@ func TestRenderer(t *testing.T) {
 	if got := r.lines[0].spans; !reflect.DeepEqual(got, []span{{3, 1, "fg", 9}}) {
 		t.Errorf("256 %+v", got)
 	}
+	// CSI C: spaces, without the colors (kitten icat centers with it).
+	r = newRenderer()
+	r.write("a\x1b[3Cb\x1b[Cc\nold\r\x1b[41m\x1b[2Cx\n")
+	if got := lines(r); !reflect.DeepEqual(got, []string{"a   b c", "  x"}) {
+		t.Errorf("forward %q", got)
+	}
+	if got := r.lines[1].spans; !reflect.DeepEqual(got, []span{{3, 1, "bg", 1}}) {
+		t.Errorf("forward spans %+v", got)
+	}
 }
 
 // The images at their markers (kitty.Filter): their lines are kept, a
