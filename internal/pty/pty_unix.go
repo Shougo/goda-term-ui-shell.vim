@@ -47,7 +47,7 @@ func startPipeline(p *Pty, stages []Stage, o Options) error {
 	if err != nil {
 		return err
 	}
-	ws := struct{ row, col, x, y uint16 }{uint16(o.Rows), uint16(o.Cols), 0, 0}
+	ws := struct{ row, col, x, y uint16 }{uint16(o.Rows), uint16(o.Cols), uint16(o.Width), uint16(o.Height)}
 	_ = ioctl(slave.Fd(), syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&ws)))
 	// The commands have them now (or did not start): those of this process
 	// are closed (the reading end of a pipe sees its end once its command

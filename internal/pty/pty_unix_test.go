@@ -3,11 +3,48 @@
 package pty
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
+	"unsafe"
 )
+
+// With GODA_TERM_PTY_TEST_WINSIZE, the test binary is a command that
+// prints the size of its terminal (TIOCGWINSZ): rows, columns and pixels.
+func TestMain(m *testing.M) {
+	if os.Getenv("GODA_TERM_PTY_TEST_WINSIZE") != "" {
+		var ws struct{ row, col, x, y uint16 }
+		if err := ioctl(0, syscall.TIOCGWINSZ, uintptr(unsafe.Pointer(&ws))); err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		fmt.Printf("%d %d %d %d\n", ws.row, ws.col, ws.x, ws.y)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// The size in pixels is that of the terminal, for the programs that show
+// images (kitten icat asks it).
+func TestPixelSize(t *testing.T) {
+	p, err := Start(os.Args[0], Options{
+		Env:  append(os.Environ(), "GODA_TERM_PTY_TEST_WINSIZE=1"),
+		Rows: 30, Cols: 100, Width: 1000, Height: 600,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if out := readAll(t, p); !strings.Contains(out, "30 100 1000 600") {
+		t.Errorf("output %q", out)
+	}
+	if p.Wait() != 0 {
+		t.Error("exit")
+	}
+}
 
 // A start that fails tells what had its terminal (terminalUsers).
 func init() { startFailed = terminalUsers }

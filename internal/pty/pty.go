@@ -41,6 +41,9 @@ type Options struct {
 	Dir string
 	// Rows and Cols are the size of the terminal (default 24x80).
 	Rows, Cols int
+	// Width and Height are its size in pixels (0: not known), for the
+	// programs that show images (ws_xpixel and ws_ypixel on Unix).
+	Width, Height int
 	// Stdin, Stdout and Stderr are files instead of the terminal (nil: the
 	// terminal), where CanRedirect.  Start does not close them.
 	Stdin, Stdout, Stderr *os.File
@@ -72,7 +75,7 @@ func Start(path string, o Options) (*Pty, error) {
 // StartPipeline runs stages in the terminal, each the input of the next
 // (where CanPipe), as a shell runs "a | b": the input of the first and the
 // output of the last are the terminal, the error of each too.  Of o, Dir,
-// Rows and Cols are used.  Its exit code is that of the last.
+// Rows, Cols, Width and Height are used.  Its exit code is that of the last.
 func StartPipeline(stages []Stage, o Options) (*Pty, error) {
 	if len(stages) == 0 {
 		return nil, errors.New("pty: no command")
