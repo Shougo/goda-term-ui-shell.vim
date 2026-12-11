@@ -67,13 +67,14 @@ function! s:popups(bufnr) abort
         continue
       endif
       " Its top-left corner on the line of the text property, at its
-      " column.
+      " column; under its transparent pixels the background of the text
+      " (not that of popups, Pmenu).
       let img.popups[winid] = popup_create('', #{
             \ textprop: s:prop, textpropid: str2nr(id), textpropwin: winid,
             \ pos: 'topleft', line: -1, col: 0, posinvert: v:false,
             \ clipwindow: v:true, fixed: v:true, wrap: v:false,
             \ padding: [0, 0, 0, 0], border: [0, 0, 0, 0],
-            \ image: #{id: img.image}, zindex: 1,
+            \ image: #{id: img.image}, zindex: 1, highlight: 'Normal',
             \ })
     endfor
   endfor
