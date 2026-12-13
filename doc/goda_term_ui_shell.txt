@@ -55,7 +55,7 @@ command line.  Its error goes to the messages; its exit code is not looked
 at, but a command not found is an error.  Out of quotes, its output is
 split into words at the spaces, tabs and new lines (an empty one is no
 word); it is no glob and is not expanded again.  A builtin cannot be in
-it, but "command -v" and "command -V" can ("$(command -v python3)").  Not
+it, but "command", "type" and "which" can ("$(command -v python3)").  Not
 supported: commands one after another ("a; b") in it.
 "`{command}`" is the same, but in it "\`", "\\" and "\$" are "`", "\" and
 "$" (as in a shell: "`echo \`date\``").
@@ -150,13 +150,15 @@ The builtins:
 
 cd [{dir}]	Change the directory ($HOME without one, "-" the previous one):
 		that of Vim too (|chdir()|, |DirChanged|).
-command {name} [{arg}...]
-		Run {name}, not its alias.
-command -v {name}...
+command [-p] {name} [{arg}...]
+		Run {name}, not its alias.  -p: the {name} of the default
+		$PATH ("getconf PATH"; on MS-Windows, the directories of
+		Windows).
+command [-p] -v {name}...
 		Print what runs each {name}: the path of an executable, the
 		name of a builtin or of a reserved word, or the alias
 		("alias ll='ls -l'").  Exit with 1 when one is not found.
-command -V {name}...
+command [-p] -V {name}...
 		The same, in words ("ls is /usr/bin/ls"), and an error for
 		one not found.
 history		Print the history.
@@ -168,7 +170,17 @@ test {expression}, [ {expression} ]
 		"-ne", "-lt", "-le", "-gt" and "-ge" between two arguments;
 		"!", "-a", "-o" and parentheses.
 time {command}	Run {command}, and print how long it took.
+type [-aptP] {name}...
+		Print what runs each {name} in words, as "command -V" does
+		(an error and exit 1 when one is not found).  -t: its kind
+		("alias", "keyword", "builtin" or "file"); -p: its path,
+		when an executable runs (nothing for an alias or a builtin);
+		-P: the path of its executable all the same; -a: each of
+		them, its alias, its builtin and every executable of $PATH.
 vim {file}	Edit {file}.
+which [-a] {name}...
+		Print the path of the executable of each {name} (-a: every
+		one of $PATH).  Exit with 1 when one has none.
 with [{word}...]
 		Start the next command lines with {word}s (none: no more).
 

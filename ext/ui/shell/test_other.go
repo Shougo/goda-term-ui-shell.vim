@@ -5,6 +5,7 @@ package shell
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -19,17 +20,23 @@ func accessible(path string, st os.FileInfo, mode uint32) bool {
 		if st.IsDir() {
 			return true
 		}
-		exts := os.Getenv("PATHEXT")
-		if exts == "" {
-			exts = ".com;.exe;.bat;.cmd"
-		}
-		ext := strings.ToLower(filepath.Ext(path))
-		for e := range strings.SplitSeq(strings.ToLower(exts), ";") {
-			if e != "" && e == ext {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(pathExts(), strings.ToLower(filepath.Ext(path)))
 	}
 	return true
+}
+
+// pathExts are the extensions of the executable files ($PATHEXT), in lower
+// case.
+func pathExts() []string {
+	exts := os.Getenv("PATHEXT")
+	if exts == "" {
+		exts = ".com;.exe;.bat;.cmd"
+	}
+	var es []string
+	for e := range strings.SplitSeq(strings.ToLower(exts), ";") {
+		if e != "" {
+			es = append(es, e)
+		}
+	}
+	return es
 }
