@@ -369,3 +369,15 @@ func TestChunksAt(t *testing.T) {
 		t.Errorf("%+v %v", p, ok)
 	}
 }
+
+// mpv 0.41 ends its a=d with the next sequence, not ST: that sequence is
+// not part of it.
+func TestUnterminated(t *testing.T) {
+	in := "\x1b_Ga=d;\x1b[?25h\x1b[?1003l\x1b[?1049l\x1b>\r\nprompt"
+	for _, n := range []int{1, 3, 4096} {
+		f := New(10, 20, 24, 80)
+		if got, want := write(f, in, n), in[len("\x1b_Ga=d;"):]; got != want {
+			t.Errorf("pieces of %d: %q", n, got)
+		}
+	}
+}

@@ -245,7 +245,9 @@ func (f *Filter) Flush() []byte {
 
 // stringEnd finds the end of the control string that b starts with: the
 // body ends at b[end], and the sequence with its terminator (ST) is n
-// bytes long. complete is false if b ends first.
+// bytes long. An ESC of another sequence ends it too, without being part
+// of it, as in a terminal: mpv 0.41 ends its a=d so, before it leaves the
+// alternate screen. complete is false if b ends first.
 func stringEnd(b []byte) (end, n int, complete bool) {
 	for i := 2; i < len(b); i++ {
 		if b[i] != 0x1b {
@@ -257,6 +259,7 @@ func stringEnd(b []byte) (end, n int, complete bool) {
 		if b[i+1] == '\\' {
 			return i, i + 2, true
 		}
+		return i, i, true
 	}
 	return 0, 0, false
 }
