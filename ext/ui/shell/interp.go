@@ -375,6 +375,7 @@ func (in *interp) stages(line string, stages []parsed, err error) int {
 		printError(ctx, h, err.Error())
 		return 1
 	}
+	stages = stripCommand(stages)
 	if len(stages[0].args) == 0 {
 		if c := stages[0]; len(stages) == 1 && len(c.redirs) == 0 && len(c.env) > 0 {
 			// Assignments alone: variables of the shell.

@@ -54,8 +54,9 @@ it: "terminate" (<C-c>) stops it, with the commands it started, and the
 command line.  Its error goes to the messages; its exit code is not looked
 at, but a command not found is an error.  Out of quotes, its output is
 split into words at the spaces, tabs and new lines (an empty one is no
-word); it is no glob and is not expanded again.  Not supported: a builtin, and commands one
-after another ("a; b") in it.
+word); it is no glob and is not expanded again.  A builtin cannot be in
+it, but "command -v" and "command -V" can ("$(command -v python3)").  Not
+supported: commands one after another ("a; b") in it.
 "`{command}`" is the same, but in it "\`", "\\" and "\$" are "`", "\" and
 "$" (as in a shell: "`echo \`date\``").
 
@@ -149,6 +150,15 @@ The builtins:
 
 cd [{dir}]	Change the directory ($HOME without one, "-" the previous one):
 		that of Vim too (|chdir()|, |DirChanged|).
+command {name} [{arg}...]
+		Run {name}, not its alias.
+command -v {name}...
+		Print what runs each {name}: the path of an executable, the
+		name of a builtin or of a reserved word, or the alias
+		("alias ll='ls -l'").  Exit with 1 when one is not found.
+command -V {name}...
+		The same, in words ("ls is /usr/bin/ls"), and an error for
+		one not found.
 history		Print the history.
 test {expression}, [ {expression} ]
 		Exit with 0 when {expression} is true, 1 when it is false

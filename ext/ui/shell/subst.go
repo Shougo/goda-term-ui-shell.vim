@@ -46,6 +46,12 @@ func (t *instance) substituter(ctx context.Context, h sdk.Host, p Params, lookup
 		if err != nil {
 			return "", err
 		}
+		stages = stripCommand(stages)
+		if c := stages[0]; len(stages) == 1 && len(c.args) > 0 && c.args[0] == "command" &&
+			len(c.redirs) == 0 {
+			// "command -v name": its output (its exit code not looked at).
+			return t.substCommand(ctx, h, p, c.args[1:])
+		}
 		paths := make([]string, len(stages))
 		for i, c := range stages {
 			if len(c.args) == 0 {

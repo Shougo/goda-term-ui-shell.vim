@@ -886,6 +886,11 @@ func (t *instance) builtins() map[string]builtin {
 			ok, err := t.chdir(ctx, h, dir)
 			return status(ok), false, err
 		},
+		// command -v|-V name...: what runs each name (command.go). (With
+		// a name and no option, the stages run the name: stripCommand().)
+		"command": func(ctx context.Context, h sdk.Host, _ term.Args, p Params, args []string) (int, bool, error) {
+			return t.command(ctx, h, p, args)
+		},
 		// history: the history.
 		"history": func(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ []string) (int, bool, error) {
 			lines, err := readHistory(t.history(ctx, h, p))

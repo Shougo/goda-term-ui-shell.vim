@@ -16,11 +16,14 @@ import (
 )
 
 // fakeHost is the editor for the commands that are builtins: it keeps
-// the messages and the errors.
+// the messages and the errors. Its executables are fakePaths.
 type fakeHost struct {
 	mu       sync.Mutex
 	messages []string
 }
+
+// fakePaths are the paths exepath() of fakeHost gives.
+var fakePaths = map[string]string{"dtty": "/opt/bin/dtty"}
 
 func (f *fakeHost) Meta() sdk.Meta { return sdk.Meta{} }
 
@@ -31,7 +34,7 @@ func (f *fakeHost) Call(_ context.Context, fn string, args ...any) (any, error) 
 	case "expand":
 		return args[0], nil
 	case "exepath":
-		return "", nil
+		return fakePaths[args[0].(string)], nil
 	}
 	return int64(1), nil
 }
@@ -108,6 +111,15 @@ func TestInterp(t *testing.T) {
 		{"if [ a = b ]; then x=1; else x=3; fi", "3"},
 		{"{ x=a; x=${x}b; }", "ab"},
 		{"cd sub; [ -d ../sub ] && x=in", "in"},
+		{`x="$(command -v dtty)"`, "/opt/bin/dtty"},
+		{`x="$(command -V dtty)"`, "dtty is /opt/bin/dtty"},
+		{`x="[$(command -v nothere)]"`, "[]"},
+		{`x="$(command -v cd for)"`, "cd\nfor"},
+		{"command -v dtty && x=yes", "yes"},
+		{"command -v nothere || x=no", "no"},
+		{"command -V dtty nothere || x=no", "no"},
+		{"command cd sub; [ -d ../sub ] && x=in", "in"},
+		{"command -- cd sub; [ -d ../sub ] && x=in", "in"},
 		{"x=a\nfor i in b\ndo\n  x=$x$i\ndone\n", "ab"},
 	} {
 		vars, msgs := runScript(t, dir, c.script, nil)
@@ -122,6 +134,11 @@ func TestInterp(t *testing.T) {
 		"test a -eq 1":                 `goda-term: test: "a" is not an integer`,
 		"nothere":                      "goda-term: nothere is not an executable file.",
 		"> file":                       "",
+		"command -V nothere":           "goda-term: command: nothere: not found",
+		"command -p ls":                "goda-term: command: -p is not supported",
+		"x=$(command -p ls)":           "goda-term: command: -p is not supported",
+		"command nothere":              "goda-term: nothere is not an executable file.",
+		"x=$(command nothere)":         "goda-term: nothere is not an executable file",
 	} {
 		_, msgs := runScript(t, dir, script, nil)
 		if want != "" && !slices.Contains(msgs, want) || want == "" && len(msgs) > 0 {
