@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -297,5 +298,74 @@ func TestTmuxVirtual(t *testing.T) {
 	}
 	if n, ok := Diacritic(0x0310); !ok || n != 3 {
 		t.Errorf("diacritic %d %v", n, ok)
+	}
+}
+
+// mpv --vo=kitty --vo-kitty-use-shm=yes: each frame raw RGB in a shared
+// memory object, with m=1 and no chunk after it, placed where CSI H put
+// the cursor, without an id.
+func TestSharedMemoryFrames(t *testing.T) {
+	if _, err := os.Stat("/dev/shm"); runtime.GOOS != "linux" || err != nil {
+		t.Skip("no /dev/shm")
+	}
+	name := fmt.Sprintf("/goda-term-test-%d", os.Getpid())
+	path := "/dev/shm" + name
+	defer os.Remove(path)
+	frame := func(rgb byte) string {
+		if err := os.WriteFile(path, bytes.Repeat([]byte{rgb}, 2*2*3), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return "\x1b[0;0H" + seq("a=T,t=s,f=24,s=2,v=2,C=1,q=2,m=1",
+			base64.StdEncoding.EncodeToString([]byte(name)))
+	}
+	f := New(10, 20, 24, 80)
+	for n, rgb := range []byte{0x10, 0x20} {
+		if got, want := write(f, frame(rgb), 4096), "\x1b[0;0H"+Marker(n); got != want {
+			t.Fatalf("frame %d: %q", n, got)
+		}
+		p, ok := f.Placed(n)
+		if !ok || p.At != "0;0" || p.Cols != 1 || p.Rows != 1 {
+			t.Fatalf("frame %d: %+v %v", n, p, ok)
+		}
+		if c := p.Image.(*image.NRGBA).Pix[:4]; !reflect.DeepEqual(c, []byte{rgb, rgb, rgb, 0xff}) {
+			t.Errorf("frame %d: pixel %v", n, c)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("frame %d: the shared memory is still there", n)
+		}
+	}
+	if r := f.TakeResponses(); len(r) != 0 {
+		t.Errorf("responses %q", r)
+	}
+
+	// In the passthrough of tmux, as mpv writes it in tmux.
+	tmux := func(s string) string {
+		return "\x1bPtmux;" + strings.ReplaceAll(s, "\x1b", "\x1b\x1b") + "\x1b\\"
+	}
+	in := frame(0x30)
+	cup, apc, _ := strings.Cut(in, "\x1b_G")
+	if got := write(f, tmux(cup)+tmux("\x1b_G"+apc), 3); got != "\x1b[0;0H"+Marker(2) {
+		t.Errorf("tmux: %q", got)
+	}
+	if p, _ := f.Placed(2); p.At != "0;0" {
+		t.Errorf("tmux: at %q", p.At)
+	}
+
+	// Not at a place: text after CSI H, or an id.
+	write(f, "\x1b[0;0Hx"+strings.TrimPrefix(frame(0x40), "\x1b[0;0H"), 4096)
+	write(f, strings.Replace(frame(0x50), "a=T,", "a=T,i=7,", 1), 4096)
+	for n := 3; n <= 4; n++ {
+		if p, ok := f.Placed(n); !ok || p.At != "" {
+			t.Errorf("image %d: %+v %v", n, p, ok)
+		}
+	}
+}
+
+// The place of an image in chunks is that before its first chunk.
+func TestChunksAt(t *testing.T) {
+	f := New(10, 20, 24, 80)
+	write(f, "\x1b[3;4H"+chunks("a=T,f=100,C=1", pngBytes(t, 4, 4), 8), 5)
+	if p, ok := f.Placed(0); !ok || p.At != "3;4" {
+		t.Errorf("%+v %v", p, ok)
 	}
 }

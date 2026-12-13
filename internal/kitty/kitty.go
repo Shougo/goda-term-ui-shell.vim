@@ -11,7 +11,8 @@
 // Supported: transmission of PNG (f=100) and raw RGB/RGBA (f=24, f=32)
 // data, zlib compressed or not (o=z), directly (t=d), in a file (t=f), a
 // temporary file (t=t) or a shared memory object (t=s, where it is a file
-// in /dev/shm), in chunks (m=1); a=t, a=T, a=p, a=q, with the size in
+// in /dev/shm), in chunks (m=1, of t=d only: mpv --vo=kitty sends m=1 with
+// t=s and no chunk after it); a=t, a=T, a=p, a=q, with the size in
 // cells (c, r) and the part of the image (x, y, w, h); virtual placements
 // (U=1) for the Unicode placeholders that the command writes (Virtual);
 // the sequences in the passthrough of tmux (kitten icat in tmux). Not
@@ -46,6 +47,11 @@ type Placed struct {
 	// Lines: it is at placeholders that the command wrote (Virtual), in
 	// Rows lines of the output.
 	Lines bool
+	// At is where the command put the cursor (the parameters of CSI H)
+	// just before it placed the image, when the image has no id (i, I);
+	// "" otherwise. An image at the same place as the last one replaces
+	// it: a video (mpv --vo=kitty) places each frame so.
+	At string
 }
 
 // markerPrefix starts the marker of an image in the output: an APC that
@@ -84,11 +90,15 @@ type Filter struct {
 	placed  []Placed
 	nextID  uint32
 	pending []byte
+	// cup is the parameters of the CSI H that the last sequence was, ""
+	// when it was not one (or text came after it).
+	cup string
 
 	// the image being transmitted in chunks
 	loading     bool
 	loadControl map[string]string
 	loadData    []byte
+	loadCup     string
 
 	responses []string
 }
@@ -123,6 +133,7 @@ func (f *Filter) process(buf []byte) (out, rest []byte) {
 	start := 0
 	for i := 0; i < len(buf); {
 		if buf[i] != 0x1b {
+			f.cup = ""
 			i++
 			continue
 		}
@@ -163,10 +174,16 @@ func (f *Filter) escape(b []byte) (n int, repl []byte, complete bool) {
 		if !complete {
 			return 0, nil, false
 		}
-		return n, []byte(f.graphics(b[3:end])), true
+		repl := f.graphics(b[3:end])
+		f.cup = ""
+		return n, []byte(repl), true
 	case b[1] == '[':
 		for i := 2; i < len(b); i++ {
 			if b[i] >= 0x40 && b[i] <= 0x7e {
+				f.cup = ""
+				if b[i] == 'H' || b[i] == 'f' {
+					f.cup = string(b[2:i])
+				}
 				if b[i] == 't' && f.windowReport(string(b[2:i])) {
 					return i + 1, []byte{}, true
 				}
@@ -174,11 +191,13 @@ func (f *Filter) escape(b []byte) (n int, repl []byte, complete bool) {
 			}
 			if i >= maxCSI {
 				// Not one: left to the renderer.
+				f.cup = ""
 				return 1, nil, true
 			}
 		}
 		return 0, nil, false
 	}
+	f.cup = ""
 	return 1, nil, true
 }
 
@@ -276,13 +295,17 @@ func (f *Filter) graphics(body []byte) string {
 		f.loading = false
 		lc, data := f.loadControl, f.loadData
 		f.loadControl, f.loadData = nil, nil
+		// (Where the cursor was before its first chunk.)
+		f.cup = f.loadCup
 		return f.load(lc, data)
 	}
 
 	switch action(c) {
 	case "t", "T", "q":
-		if c["m"] == "1" {
-			f.loading, f.loadControl = true, c
+		// Only the data itself (t=d) comes in chunks: kitty reads m of
+		// that only.
+		if t := c["t"]; c["m"] == "1" && (t == "" || t == "d") {
+			f.loading, f.loadControl, f.loadCup = true, c, f.cup
 			f.loadData = slices.Clone(payload)
 			return ""
 		}
@@ -377,6 +400,9 @@ func (f *Filter) place(c map[string]string, img image.Image) string {
 		}
 	}
 	p := f.size(img, num(c, "c"), num(c, "r"))
+	if c["i"] == "" && c["I"] == "" {
+		p.At = f.cup
+	}
 	if num(c, "U") == 1 {
 		// A virtual placement: the command writes its placeholders
 		// (Virtual).
