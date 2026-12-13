@@ -213,7 +213,8 @@ in tmux, through its passthrough) has its image over the lines it wrote,
 which are spaces.  An image without an id placed where the cursor was put
 (CSI H) replaces the one placed there before on the line, if it is not
 shown yet: the frames of a video (mpv --vo=kitty), shown once the line
-ends; deleting all the images (a=d) drops those not shown yet.  Not
+ends; deleting all the images (a=d), or leaving the alternate screen,
+drops those not shown yet.  Not
 supported: deleting images shown (they stay in the output), and
 animations.
 

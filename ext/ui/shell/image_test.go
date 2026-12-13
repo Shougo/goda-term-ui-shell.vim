@@ -194,16 +194,19 @@ func TestShowVirtualImages(t *testing.T) {
 
 // The frames of a video (mpv --vo=kitty), each placed where CSI H put the
 // cursor: the next one replaces it, and none is left once they are
-// deleted (a=d). The last frame is shown at the end without it.
+// deleted (a=d) or the alternate screen is left (as mpv 0.37 ends). The
+// last frame is shown at the end without them.
 func TestFramesReplace(t *testing.T) {
 	frame := "\x1b[0;8f\x1b_Ga=T,f=100,C=1,q=2;" + testPNG(t, 16, 16) + "\x1b\\"
-	for _, deleted := range []bool{false, true} {
+	for _, end := range []string{"", "\x1b_Ga=d;\x1b\\", "\x1b[?25h\x1b[?1049l\x1b>"} {
+		deleted := end != ""
 		info := imageInfo{ok: true, cellWidth: 8, cellHeight: 16, format: "png"}
 		h := &imageHost{}
 		o := &outputWriter{t: &instance{}, h: h, p: DefaultParams(), bufnr: 1,
 			r: newRenderer(), info: info, kitty: info.filter(80), shown: map[int]bool{}}
 		o.withImages()
 		ctx := context.Background()
+		o.r.write(string(o.kitty.Write([]byte("\x1b=\x1b[?25l\x1b[?1049h"))))
 		for range 5 {
 			o.r.write(string(o.kitty.Write([]byte(frame))))
 			o.flush(ctx)
@@ -216,12 +219,10 @@ func TestFramesReplace(t *testing.T) {
 				t.Errorf("frame %d kept", n)
 			}
 		}
-		if deleted {
-			o.r.write(string(o.kitty.Write([]byte("\x1b_Ga=d\x1b\\"))))
-		}
+		o.r.write(string(o.kitty.Write([]byte(end))))
 		o.showImages(ctx, true)
 		if want := map[bool]int{false: 1, true: 0}[deleted]; len(h.images) != want {
-			t.Errorf("deleted %v: images %v", deleted, h.images)
+			t.Errorf("end %q: images %v", end, h.images)
 		}
 	}
 }

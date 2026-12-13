@@ -16,8 +16,8 @@
 // cells (c, r) and the part of the image (x, y, w, h); virtual placements
 // (U=1) for the Unicode placeholders that the command writes (Virtual);
 // the sequences in the passthrough of tmux (kitten icat in tmux); the
-// deletion of all the images (a=d, d=a or A) forgets those not shown yet
-// (Forget). Not supported: the other deletions (what was shown stays in
+// deletion of all the images (a=d, d=a or A), and leaving the alternate
+// screen, forget those not shown yet (Forget). Not supported: the other deletions (what was shown stays in
 // the output), animations, and the offsets in a cell (X, Y).
 package kitty
 
@@ -91,6 +91,9 @@ type Filter struct {
 	placed  []Placed
 	nextID  uint32
 	pending []byte
+	// altStart is the first image placed in the alternate screen, -1
+	// out of it.
+	altStart int
 	// cup is the parameters of the CSI H that the last sequence was, ""
 	// when it was not one (or text came after it).
 	cup string
@@ -108,7 +111,7 @@ type Filter struct {
 // cellHeight pixels.
 func New(cellWidth, cellHeight, rows, cols int) *Filter {
 	return &Filter{CellWidth: cellWidth, CellHeight: cellHeight, Rows: rows, Cols: cols,
-		images: map[uint32]image.Image{}, virtual: map[uint32]Placed{}}
+		images: map[uint32]image.Image{}, virtual: map[uint32]Placed{}, altStart: -1}
 }
 
 // Write is data without the graphics commands and the queries it answers
@@ -182,8 +185,11 @@ func (f *Filter) escape(b []byte) (n int, repl []byte, complete bool) {
 		for i := 2; i < len(b); i++ {
 			if b[i] >= 0x40 && b[i] <= 0x7e {
 				f.cup = ""
-				if b[i] == 'H' || b[i] == 'f' {
+				switch b[i] {
+				case 'H', 'f':
 					f.cup = string(b[2:i])
+				case 'h', 'l':
+					f.altScreen(string(b[2:i]), b[i] == 'h')
 				}
 				if b[i] == 't' && f.windowReport(string(b[2:i])) {
 					return i + 1, []byte{}, true
@@ -253,6 +259,28 @@ func stringEnd(b []byte) (end, n int, complete bool) {
 		}
 	}
 	return 0, 0, false
+}
+
+// altScreen follows the alternate screen (CSI ? 1049 h, 1047, 47) of the
+// mode params set (or reset): the images placed there are forgotten when
+// the command leaves it (mpv --vo=kitty, which does not delete them), as
+// a terminal clears it.
+func (f *Filter) altScreen(params string, set bool) {
+	modes, ok := strings.CutPrefix(params, "?")
+	if !ok || !slices.ContainsFunc(strings.Split(modes, ";"), func(m string) bool {
+		return m == "1049" || m == "1047" || m == "47"
+	}) {
+		return
+	}
+	switch {
+	case set && f.altStart < 0:
+		f.altStart = len(f.placed)
+	case !set && f.altStart >= 0:
+		for n := f.altStart; n < len(f.placed); n++ {
+			f.Forget(n)
+		}
+		f.altStart = -1
+	}
 }
 
 // windowReport answers CSI 14t (the size of the window in pixels), 16t
