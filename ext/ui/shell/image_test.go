@@ -168,7 +168,7 @@ func TestShowVirtualImages(t *testing.T) {
 		h := &imageHost{}
 		o := &outputWriter{t: &instance{}, h: h, p: DefaultParams(), bufnr: 1,
 			r: newRenderer(), info: info, kitty: info.filter(80), shown: map[int]bool{}}
-		o.r.virtual = o.kitty.Virtual
+		o.withImages()
 		ctx := context.Background()
 		write := func(s string) {
 			o.r.write(string(o.kitty.Write([]byte(s))))
@@ -188,6 +188,40 @@ func TestShowVirtualImages(t *testing.T) {
 		}
 		if got := lines(o.r); strings.Join(got, "|") != "  |  " {
 			t.Errorf("%s: lines %q", info.format, got)
+		}
+	}
+}
+
+// The frames of a video (mpv --vo=kitty), each placed where CSI H put the
+// cursor: the next one replaces it, and none is left once they are
+// deleted (a=d). The last frame is shown at the end without it.
+func TestFramesReplace(t *testing.T) {
+	frame := "\x1b[0;8f\x1b_Ga=T,f=100,C=1,q=2;" + testPNG(t, 16, 16) + "\x1b\\"
+	for _, deleted := range []bool{false, true} {
+		info := imageInfo{ok: true, cellWidth: 8, cellHeight: 16, format: "png"}
+		h := &imageHost{}
+		o := &outputWriter{t: &instance{}, h: h, p: DefaultParams(), bufnr: 1,
+			r: newRenderer(), info: info, kitty: info.filter(80), shown: map[int]bool{}}
+		o.withImages()
+		ctx := context.Background()
+		for range 5 {
+			o.r.write(string(o.kitty.Write([]byte(frame))))
+			o.flush(ctx)
+		}
+		if got := o.r.lines[0].images; len(got) != 1 || got[0].n != 4 {
+			t.Errorf("images of the line %v", got)
+		}
+		for n := range 4 {
+			if p, _ := o.kitty.Placed(n); p.Image != nil {
+				t.Errorf("frame %d kept", n)
+			}
+		}
+		if deleted {
+			o.r.write(string(o.kitty.Write([]byte("\x1b_Ga=d\x1b\\"))))
+		}
+		o.showImages(ctx, true)
+		if want := map[bool]int{false: 1, true: 0}[deleted]; len(h.images) != want {
+			t.Errorf("deleted %v: images %v", deleted, h.images)
 		}
 	}
 }

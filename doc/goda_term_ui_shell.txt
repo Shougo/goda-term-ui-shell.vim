@@ -210,8 +210,12 @@ until it answers).  The images are sent directly, in files (t=f, t=t),
 and in shared memory (t=s, Linux); PNG and raw RGB(A), zlib compressed or
 not.  A command that writes the Unicode placeholders itself (kitten icat
 in tmux, through its passthrough) has its image over the lines it wrote,
-which are spaces.  Not supported: deleting images (what was shown stays
-in the output), and animations.
+which are spaces.  An image without an id placed where the cursor was put
+(CSI H) replaces the one placed there before on the line, if it is not
+shown yet: the frames of a video (mpv --vo=kitty), shown once the line
+ends; deleting all the images (a=d) drops those not shown yet.  Not
+supported: deleting images shown (they stay in the output), and
+animations.
 
 PARAMS                                              *goda-term-ui-shell-params*
 

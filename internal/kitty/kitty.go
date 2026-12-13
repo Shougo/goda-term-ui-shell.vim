@@ -15,9 +15,10 @@
 // t=s and no chunk after it); a=t, a=T, a=p, a=q, with the size in
 // cells (c, r) and the part of the image (x, y, w, h); virtual placements
 // (U=1) for the Unicode placeholders that the command writes (Virtual);
-// the sequences in the passthrough of tmux (kitten icat in tmux). Not
-// supported: the deletion (a=d: what was shown stays in the output),
-// animations, and the offsets in a cell (X, Y).
+// the sequences in the passthrough of tmux (kitten icat in tmux); the
+// deletion of all the images (a=d, d=a or A) forgets those not shown yet
+// (Forget). Not supported: the other deletions (what was shown stays in
+// the output), animations, and the offsets in a cell (X, Y).
 package kitty
 
 import (
@@ -317,6 +318,12 @@ func (f *Filter) graphics(body []byte) string {
 			return ""
 		}
 		return f.place(c, img)
+	case "d":
+		if d := c["d"]; d == "" || d == "a" || d == "A" {
+			for n := range f.placed {
+				f.Forget(n)
+			}
+		}
 	}
 	return ""
 }
@@ -461,11 +468,11 @@ func (f *Filter) Placed(n int) (Placed, bool) {
 	return f.placed[n], true
 }
 
-// Forget drops the image of the marker n (it was shown): its Placed is no
-// more.
+// Forget drops the image of the marker n (it was shown, or replaced): its
+// Placed is no more, but where it was placed (At).
 func (f *Filter) Forget(n int) {
 	if n >= 0 && n < len(f.placed) {
-		f.placed[n] = Placed{}
+		f.placed[n] = Placed{At: f.placed[n].At}
 	}
 }
 

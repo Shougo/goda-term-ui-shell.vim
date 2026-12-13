@@ -69,6 +69,19 @@ func (info imageInfo) filter(cols int) *kitty.Filter {
 	return f
 }
 
+// withImages gives the renderer the images of the kitty.Filter.
+func (o *outputWriter) withImages() {
+	if o.kitty == nil {
+		return
+	}
+	o.r.virtual = o.kitty.Virtual
+	o.r.at = func(n int) string {
+		p, _ := o.kitty.Placed(n)
+		return p.At
+	}
+	o.r.forget = o.kitty.Forget
+}
+
 // showImages shows the images of the lines written (all at the end): with
 // the blank lines under them when the image is over those.
 func (o *outputWriter) showImages(ctx context.Context, end bool) {

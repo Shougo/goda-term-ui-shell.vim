@@ -67,6 +67,11 @@ type renderer struct {
 	// rendered again.
 	virtual  func(id uint32) (n int, ok bool)
 	virtuals map[[3]int]int
+	// at is where the image n was placed (kitty.Placed.At), forget drops
+	// it (nil: none): an image at the same place and column of a line as
+	// one before replaces it (the frames of a video).
+	at     func(n int) string
+	forget func(n int)
 }
 
 func newRenderer() *renderer {
@@ -281,12 +286,30 @@ func (l *lineRender) virtualImage(id uint32, col int) {
 	l.images = append(l.images, imageAt{n, col})
 }
 
-// image adds the image n where the cursor is.
+// image adds the image n where the cursor is: in place of the one at the
+// same place (renderer.at) there.
 func (l *lineRender) image(n int) {
 	if l.home {
 		l.reset()
 	}
-	l.images = append(l.images, imageAt{n, l.text.Len() + 1})
+	col := l.text.Len() + 1
+	if at := l.r.placedAt(n); at != "" {
+		for k, img := range l.images {
+			if img.col == col && l.r.placedAt(img.n) == at {
+				l.r.forget(img.n)
+				l.images[k].n = n
+				return
+			}
+		}
+	}
+	l.images = append(l.images, imageAt{n, col})
+}
+
+func (r *renderer) placedAt(n int) string {
+	if r.at == nil {
+		return ""
+	}
+	return r.at(n)
 }
 
 // addText adds s, with the attributes of now.
