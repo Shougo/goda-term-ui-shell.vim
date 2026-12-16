@@ -8,12 +8,14 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -102,16 +104,20 @@ func DefaultParams() Params {
 	}
 }
 
-type ui struct{}
+type ui struct{ p Params }
 
-// New returns the UI.
-func New() term.UI { return ui{} }
+// New returns the UI with p, its params in the binary, over DefaultParams
+// (the zero fields of p are the defaults): the uiParams of the options go
+// over them.
+func New(p Params) term.UI { return ui{p} }
 
 func (ui) Name() string { return "shell" }
 
-func (ui) New() term.Instance { return &instance{bufnr: -1} }
+func (u ui) New() term.Instance { return &instance{p: u.p, bufnr: -1} }
 
 type instance struct {
+	// p are the params of New.
+	p           Params
 	mu          sync.Mutex
 	name        string
 	bufnr       int
@@ -143,7 +149,26 @@ func (t *instance) running() bool {
 	return t.interp != nil
 }
 
-func params(a term.Args) (Params, error) { return term.DecodeParams(a.Params, DefaultParams()) }
+// params are those of New over DefaultParams, and the uiParams over them.
+func (t *instance) params(a term.Args) (Params, error) {
+	p := t.p
+	v, def := reflect.ValueOf(&p).Elem(), reflect.ValueOf(DefaultParams())
+	for i := range v.NumField() {
+		if f := v.Field(i); f.CanSet() && f.IsZero() {
+			f.Set(def.Field(i))
+		}
+	}
+	// A copy: the uiParams go over its maps and slices.
+	b, err := json.Marshal(p)
+	if err != nil {
+		return p, err
+	}
+	var base Params
+	if err := json.Unmarshal(b, &base); err != nil {
+		return p, err
+	}
+	return term.DecodeParams(a.Params, base)
+}
 
 // toInt is the integer of a number from the editor, -1 for another value.
 func toInt(v any) int {
@@ -173,7 +198,7 @@ func vimString(s string) string {
 }
 
 func (t *instance) Redraw(ctx context.Context, h sdk.Host, a term.Args) error {
-	p, err := params(a)
+	p, err := t.params(a)
 	if err != nil {
 		return err
 	}
@@ -302,7 +327,7 @@ func (t *instance) commandLine(ctx context.Context, h sdk.Host, p Params) (strin
 }
 
 func (t *instance) GetInput(ctx context.Context, h sdk.Host, a term.Args) (string, error) {
-	p, err := params(a)
+	p, err := t.params(a)
 	if err != nil {
 		return "", err
 	}
@@ -972,15 +997,15 @@ func (t *instance) Actions() map[string]term.Action {
 	return map[string]term.Action{
 		"cd":                   t.inBuffer(t.actCd),
 		"executeLine":          t.onPrompt(t.actExecuteLine),
-		"insert":               anywhere(t.actInsert),
+		"insert":               t.anywhere(t.actInsert),
 		"nextPrompt":           t.search("Wn"),
 		"pastePrompt":          t.onPrompt(t.actPastePrompt),
 		"previousPrompt":       t.search("bWn"),
 		"pushBufferStack":      t.onPrompt(t.actPushBufferStack),
-		"highlightCommandLine": anywhere(t.actHighlightCommandLine),
+		"highlightCommandLine": t.anywhere(t.actHighlightCommandLine),
 		"redraw":               t.inBuffer(t.actRedraw),
-		"send":                 anywhere(t.actSend),
-		"setCommandLine":       anywhere(t.actSetCommandLine),
+		"send":                 t.anywhere(t.actSend),
+		"setCommandLine":       t.anywhere(t.actSetCommandLine),
 		"terminate":            t.inBuffer(t.actTerminate),
 	}
 }
@@ -989,9 +1014,9 @@ func (t *instance) Actions() map[string]term.Action {
 type shellAction func(ctx context.Context, h sdk.Host, a term.Args, p Params, ap term.Params) error
 
 // anywhere is the action f, wherever it is run.
-func anywhere(f shellAction) term.Action {
+func (t *instance) anywhere(f shellAction) term.Action {
 	return func(ctx context.Context, h sdk.Host, a term.Args, ap term.Params) error {
-		p, err := params(a)
+		p, err := t.params(a)
 		if err != nil {
 			return err
 		}
@@ -1001,7 +1026,7 @@ func anywhere(f shellAction) term.Action {
 
 // inBuffer is the action f, in the UI's buffer only.
 func (t *instance) inBuffer(f shellAction) term.Action {
-	return anywhere(func(ctx context.Context, h sdk.Host, a term.Args, p Params, ap term.Params) error {
+	return t.anywhere(func(ctx context.Context, h sdk.Host, a term.Args, p Params, ap term.Params) error {
 		if ok, err := t.current(ctx, h); err != nil || !ok {
 			return err
 		}
@@ -1011,7 +1036,7 @@ func (t *instance) inBuffer(f shellAction) term.Action {
 
 // onPrompt is the action f, in the UI's buffer, with a prompt pattern.
 func (t *instance) onPrompt(f shellAction) term.Action {
-	return anywhere(func(ctx context.Context, h sdk.Host, a term.Args, p Params, ap term.Params) error {
+	return t.anywhere(func(ctx context.Context, h sdk.Host, a term.Args, p Params, ap term.Params) error {
 		if ok, err := t.current(ctx, h); err != nil || !ok || p.PromptPattern == "" {
 			return err
 		}

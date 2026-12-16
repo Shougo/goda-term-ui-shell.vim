@@ -8,6 +8,6 @@ import (
 
 func main() {
 	b := term.New()
-	b.AddUI(shell.New())
+	b.AddUI(shell.New(shell.Params{}))
 	b.Main()
 }

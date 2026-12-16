@@ -16,7 +16,17 @@ Add it to the configuration of goda-term.vim:
 ```go
 import "github.com/Shougo/goda-term-ui-shell.vim/ext/ui/shell"
 
-b.AddUI(shell.New())
+b.AddUI(shell.New(shell.Params{}))
+```
+
+The params given to New are those of the binary, over the defaults (a zero
+field is the default); the uiParams of the options go over them:
+
+```go
+b.AddUI(shell.New(shell.Params{
+	Aliases:         map[string]string{"ls": "ls --color"},
+	ShellHistoryMax: 10000,
+}))
 ```
 
 Then:
