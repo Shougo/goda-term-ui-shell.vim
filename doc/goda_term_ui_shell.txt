@@ -298,8 +298,8 @@ shellHistoryMax		(number)
 
 shellHistoryPath	(string)
 		The history file.  A command line of several lines has a
-		backslash at the end of each line but the last (as zsh writes
-		it).
+		backslash at the end of each line but the last, and one that
+		ends with a backslash has a space more (as zsh writes them).
 
 split			(string)
 		"" (the current window), "horizontal", "vertical", "farleft",

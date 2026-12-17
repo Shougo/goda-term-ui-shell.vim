@@ -7,7 +7,9 @@ import (
 
 // The history file: a command line a line, the newest last. A command line
 // of several lines has a backslash at the end of each but the last, as zsh
-// writes it.
+// writes it. A command line that ends with a backslash (and blanks) has a
+// blank more, which is not part of it, as zsh writes it too: its backslash
+// does not join the next line.
 
 // readHistory is the command lines of path, without consecutive duplicates.
 func readHistory(path string) ([]string, error) {
@@ -30,6 +32,9 @@ func entries(data string) []string {
 			cur = append(cur, before)
 			continue
 		}
+		if t := strings.TrimRight(l, " "); t != l && strings.HasSuffix(t, "\\") {
+			l = l[:len(l)-1]
+		}
 		out = append(out, strings.Join(append(cur, l), "\n"))
 		cur = nil
 	}
@@ -40,7 +45,13 @@ func entries(data string) []string {
 }
 
 // escape is the command line as the history has it.
-func escape(line string) string { return strings.ReplaceAll(line, "\n", "\\\n") }
+func escape(line string) string {
+	s := strings.ReplaceAll(line, "\n", "\\\n")
+	if strings.HasSuffix(strings.TrimRight(s, " "), "\\") {
+		s += " "
+	}
+	return s
+}
 
 func nonEmpty(lines []string) []string {
 	out := lines[:0]

@@ -55,3 +55,21 @@ func TestHistorySeveralLines(t *testing.T) {
 		t.Errorf("trimmed %q", got)
 	}
 }
+
+// A command line that ends with a backslash has a blank more, as zsh
+// writes it: it does not join the next one.
+func TestHistoryBackslash(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history")
+	lines := []string{"echo \\", "ls", "a \\  ", "b\\\nc\\"}
+	for _, l := range lines {
+		if err := appendHistory(path, l, 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, _ := os.ReadFile(path); string(b) != "echo \\ \nls\na \\   \nb\\\\\nc\\ \n" {
+		t.Errorf("written %q", b)
+	}
+	if got, _ := readHistory(path); !slices.Equal(got, lines) {
+		t.Errorf("read %q", got)
+	}
+}
