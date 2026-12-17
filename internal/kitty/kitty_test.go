@@ -381,3 +381,20 @@ func TestUnterminated(t *testing.T) {
 		}
 	}
 }
+
+// A marker that the command writes, in pieces or in the passthrough of
+// tmux, is left out: it is no image of the Filter.
+func TestOwnMarker(t *testing.T) {
+	in := "a" + Marker(0) + "b" + tmux(Marker(1)) + "c\x1b_goda-term-imagex\x1b\\"
+	for _, n := range []int{1, 3, 4096} {
+		f := New(10, 20, 24, 80)
+		if got, want := write(f, in, n), "abc\x1b_goda-term-imagex\x1b\\"; got != want {
+			t.Errorf("pieces of %d: %q", n, got)
+		}
+	}
+	for _, body := range []string{"goda-term-image=00", "goda-term-image=+1", "goda-term-image= 1", "goda-term-image="} {
+		if n, ok := ParseMarker(body); ok {
+			t.Errorf("ParseMarker(%q) = %d", body, n)
+		}
+	}
+}

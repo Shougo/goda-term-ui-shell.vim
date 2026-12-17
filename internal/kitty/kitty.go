@@ -63,14 +63,15 @@ const markerPrefix = "\x1b_goda-term-image="
 func Marker(n int) string { return markerPrefix + strconv.Itoa(n) + "\x1b\\" }
 
 // ParseMarker is the image of the APC body s (after ESC _): ok if it is a
-// marker.
+// marker, in the form of Marker only. The Filter leaves out those that the
+// command writes.
 func ParseMarker(body string) (n int, ok bool) {
 	s, ok := strings.CutPrefix(body, markerPrefix[2:])
 	if !ok {
 		return 0, false
 	}
 	n, err := strconv.Atoi(s)
-	return n, err == nil
+	return n, err == nil && strconv.Itoa(n) == s
 }
 
 // Filter takes the graphics commands out of the output of a command. It
@@ -173,6 +174,18 @@ func (f *Filter) escape(b []byte) (n int, repl []byte, complete bool) {
 		}
 		repl, _ := f.process(inner)
 		return n, repl, true
+	case b[1] == '_' && bytes.HasPrefix([]byte(markerPrefix), b[:min(len(b), len(markerPrefix))]):
+		// A marker that the command wrote: not one of an image of the
+		// Filter, left out.
+		if len(b) < len(markerPrefix) {
+			return 0, nil, false
+		}
+		_, n, complete := stringEnd(b)
+		if !complete {
+			return 0, nil, false
+		}
+		f.cup = ""
+		return n, []byte{}, true
 	case b[1] == '_' && b[2] == 'G':
 		end, n, complete := stringEnd(b)
 		if !complete {
