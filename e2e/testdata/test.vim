@@ -438,6 +438,17 @@ function! s:shell() abort
     call s:wait('match(getline(1, "$"), ''^goda-term: \d\+ ms$'') >= 0 && getline("$") ==# "% "')
     call s:check('history of time', index(readfile(history), 'time echo t') >= 0, v:true)
 
+    " A builtin of the user (testbin: vimcall), and in $(...).
+    call goda_term#ui#do_action('send', #{str: 'vimcall toupper abc'})
+    call s:wait('getline("$") ==# "% "')
+    call s:check('builtin of the user', getline(line('$') - 3, '$'),
+          \ ['% vimcall toupper abc', 'ABC', '| user', '% '])
+    call goda_term#ui#do_action('send', #{str: 'echo "[$(vimcall toupper x)]"'})
+    call s:wait('getline(line("$") - 2) ==# "[X]" && getline("$") ==# "% "')
+    call goda_term#ui#do_action('send', #{str: 'vimcall'})
+    call s:wait('getline("$") ==# "% "')
+    call s:check('builtin of the user error', s:errmsgs() =~# 'vimcall: no function', v:true)
+
     " Commands one after another: "&&" after a success, "||" after a
     " failure, ";" anyway; cd among them. One line of the history.
     call mkdir(dir . '/sub')

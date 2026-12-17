@@ -2,8 +2,8 @@
 // where each command line runs in a pseudo terminal of its own, and its
 // output (with the ANSI colors) is written in the buffer. The command line
 // is not given to a shell: there are builtins (cd, history, test, time,
-// vim, with), aliases, the expansions of parse.go, and the compound
-// commands of script.go, run by interp.go.
+// vim, with, and those of the user: builtin.go), aliases, the expansions
+// of parse.go, and the compound commands of script.go, run by interp.go.
 package shell
 
 import (
@@ -45,6 +45,10 @@ type Params struct {
 	// Aliases replace the first word of a command line.
 	Aliases             map[string]string   `json:"aliases"`
 	ANSIColorHighlights ANSIColorHighlights `json:"ansiColorHighlights"`
+	// Builtins are builtin commands of the user, by name (see Builtin):
+	// those of New only (not of the uiParams). A builtin of the shell, or
+	// a reserved word, of the same name is run instead.
+	Builtins map[string]Builtin `json:"-"`
 	// CommandLineHighlights are the groups of the command line being typed,
 	// by kind (DefaultCommandLineHighlights; "": none).
 	CommandLineHighlights map[string]string `json:"commandLineHighlights"`
@@ -899,6 +903,19 @@ func (c ANSIColorHighlights) group(s span) (string, string, int) {
 type builtin func(ctx context.Context, h sdk.Host, a term.Args, p Params, args []string) (code int, skipPrompt bool, err error)
 
 func (t *instance) builtins() map[string]builtin {
+	bs := map[string]builtin{}
+	for name, b := range t.p.Builtins {
+		if b != nil {
+			bs[name] = t.userBuiltin(name, b)
+		}
+	}
+	// Those of the shell over those of the user.
+	maps.Copy(bs, t.ownBuiltins())
+	return bs
+}
+
+// ownBuiltins are the builtins of the shell.
+func (t *instance) ownBuiltins() map[string]builtin {
 	return map[string]builtin{
 		// cd [dir]: $HOME without one.
 		"cd": func(ctx context.Context, h sdk.Host, _ term.Args, _ Params, args []string) (int, bool, error) {

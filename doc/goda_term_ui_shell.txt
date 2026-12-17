@@ -63,7 +63,8 @@ command line.  Its error goes to the messages; its exit code is not looked
 at, but a command not found is an error.  Out of quotes, its output is
 split into words at the spaces, tabs and new lines (an empty one is no
 word); it is no glob and is not expanded again.  A builtin cannot be in
-it, but "command", "type" and "which" can ("$(command -v python3)").  Not
+it, but "command", "type", "which" and those of your own
+(|goda-term-ui-shell-builtins|) can ("$(command -v python3)").  Not
 supported: commands one after another ("a; b") in it.
 "`{command}`" is the same, but in it "\`", "\\" and "\$" are "`", "\" and
 "$" (as in a shell: "`echo \`date\``").
@@ -192,9 +193,67 @@ which [-a] {name}...
 with [{word}...]
 		Start the next command lines with {word}s (none: no more).
 
+Builtins of your own are Go functions, given to New in "Builtins"
+(|goda-term-ui-shell-builtins|).
+
 The output is that of a line printer: a line overwritten by "\r" and some
 escape sequences (a progress bar) is overwritten; the other escape sequences
 are dropped.  Full-screen programs are for |goda-term-ui-terminal|.
+
+						*goda-term-ui-shell-builtins*
+Builtins of your own: Go functions in the binary (|goda-term-configuration|),
+by name, run as the builtins of the shell are.  They are given to New, not
+in the uiParams.  One may call Vim (h.Call, h.Cmd), so a command line can
+call a function of Vim: >go
+	import (
+		"context"
+		"fmt"
+
+		"github.com/Shougo/goda-term-ui-shell.vim/ext/ui/shell"
+		"github.com/Shougo/goda.vim/sdk"
+	)
+
+	b.AddUI(shell.New(shell.Params{
+		Builtins: map[string]shell.Builtin{
+			// vimcall {func} [{arg}...]: {func}({arg}...).
+			"vimcall": func(ctx context.Context, h sdk.Host,
+				a shell.BuiltinArgs) (shell.BuiltinResult, error) {
+				if len(a.Args) == 0 {
+					return shell.BuiltinResult{
+						Errors: []string{"vimcall: no function"},
+						Code:   2,
+					}, nil
+				}
+				args := make([]any, len(a.Args)-1)
+				for i, s := range a.Args[1:] {
+					args[i] = s
+				}
+				v, err := h.Call(ctx, a.Args[0], args...)
+				if err != nil {
+					return shell.BuiltinResult{}, err
+				}
+				return shell.BuiltinResult{
+					Output: []string{fmt.Sprint(v)},
+				}, nil
+			},
+		},
+	}))
+<
+Then "vimcall toupper abc" prints "ABC", and "cd $(vimcall expand '#:p:h')"
+goes to the directory of the alternate file (|alternate-file|).
+A builtin gets (shell.BuiltinArgs) the name it runs by, the words after it
+(expanded: variables, globs, substitutions), the directory of the shell
+and its buffer.  What it returns (shell.BuiltinResult):
+	Output	Its lines: written in the buffer, or the output of the
+		substitution it is in ("$(vimcall ...)").
+	Errors	Its error messages (as those of the builtins).
+	Code	Its exit code ("vimcall x && ...").
+An error returned is an error message too, and the exit code 1 (when Code
+is 0).  As the other builtins, it is not in a pseudo terminal (it cannot
+read the input), and it cannot be in a pipe or have redirections.  "type"
+and "command -v" say it is a builtin, and the command line highlights it as
+one.  A builtin of the shell ("cd", "test", ...) or a reserved word ("if",
+"for", ...) of the same name is run instead of it.
 
 						*goda-term-ui-shell-images*
 The images a command shows with the kitty graphics protocol (kitten icat)

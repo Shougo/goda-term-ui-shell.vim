@@ -54,6 +54,10 @@ func (t *instance) substituter(ctx context.Context, h sdk.Host, p Params, lookup
 				// "command -v name", "type name", "which name": its output.
 				return substLookup(ctx, h, p, f, c.args[1:])
 			}
+			if b := t.p.Builtins[c.args[0]]; b != nil && t.ownBuiltins()[c.args[0]] == nil {
+				// A builtin of the user: its output.
+				return t.substUserBuiltin(ctx, h, b, c.args[0], c.args[1:]), nil
+			}
 		}
 		paths := make([]string, len(stages))
 		for i, c := range stages {
