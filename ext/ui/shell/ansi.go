@@ -401,6 +401,10 @@ func (l *lineRender) backspace() {
 		l.text.Reset()
 		l.text.WriteString(s)
 		l.spans = clip(l.spans, len(s))
+		// An image after the character is where the cursor is now.
+		for k := range l.images {
+			l.images[k].col = min(l.images[k].col, len(s)+1)
+		}
 	}
 }
 

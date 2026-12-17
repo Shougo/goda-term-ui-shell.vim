@@ -101,6 +101,18 @@ func TestRendererImages(t *testing.T) {
 	}
 }
 
+// A backspace after an image takes its column back with the character.
+func TestRendererImageBackspace(t *testing.T) {
+	r := newRenderer()
+	r.write("ab" + kitty.Marker(0) + "\b\bc\n")
+	if got := lines(r); !reflect.DeepEqual(got, []string{"c"}) {
+		t.Fatalf("lines %q", got)
+	}
+	if got := r.lines[0].images; !reflect.DeepEqual(got, []imageAt{{0, 1}}) {
+		t.Errorf("images %+v", got)
+	}
+}
+
 // The Unicode placeholders that a command writes (kitten icat in tmux):
 // spaces, and the image (renderer.virtual) at their first cell; the id in
 // the true color of the text (38:2:r:g:b), its high byte in the third
