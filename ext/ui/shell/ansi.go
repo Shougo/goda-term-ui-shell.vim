@@ -374,7 +374,9 @@ func (l *lineRender) csi(final byte, params []int) {
 		// CSI C). After "\r", over the line as text after it.
 		n := 1
 		if len(params) > 0 && params[0] > 1 {
-			n = params[0]
+			// At most maxForward, as a terminal stops at its last
+			// column (a param too large for an int is the largest).
+			n = min(params[0], maxForward)
 		}
 		if l.home {
 			l.reset()
@@ -382,6 +384,10 @@ func (l *lineRender) csi(final byte, params []int) {
 		l.text.WriteString(strings.Repeat(" ", n))
 	}
 }
+
+// maxForward is the most columns that CSI C moves forward: more than a
+// terminal has.
+const maxForward = 1000
 
 // backspace takes the last character back (nothing before the start of
 // the line).

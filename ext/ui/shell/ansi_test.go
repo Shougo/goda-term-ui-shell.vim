@@ -2,6 +2,7 @@ package shell
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Shougo/goda-term-ui-shell.vim/internal/kitty"
@@ -138,6 +139,16 @@ func TestRendererPlaceholders(t *testing.T) {
 	r.write(row0 + "\n")
 	if got := lines(r)[0]; got != "  "+ph(0, 0)+ph(0, 1)+"\U0010EEEE" {
 		t.Errorf("no images %q", got)
+	}
+}
+
+// CSI C of a large count moves forward up to maxForward columns.
+func TestRendererForward(t *testing.T) {
+	r := newRenderer()
+	r.write("a\x1b[3Cb\n\x1b[1000000000Cc\n\x1b[99999999999999999999Cd\n")
+	want := []string{"a   b", strings.Repeat(" ", maxForward) + "c", strings.Repeat(" ", maxForward) + "d"}
+	if got := lines(r); !reflect.DeepEqual(got, want) {
+		t.Errorf("lines %q", got)
 	}
 }
 
