@@ -207,9 +207,14 @@ func (p *arithParser) power(eval bool) (int64, error) {
 		}
 		return 0, p.errorf("a negative exponent")
 	}
+	// By squaring: of the bits of b, not b times (the same value on 64
+	// bits).
 	r := int64(1)
-	for ; b > 0; b-- {
-		r *= a
+	for ; b > 0; b >>= 1 {
+		if b&1 != 0 {
+			r *= a
+		}
+		a *= a
 	}
 	return r, nil
 }

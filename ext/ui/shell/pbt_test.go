@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -127,16 +128,7 @@ func genArith(t *pbt.T, depth int) *arithExpr {
 		return &arithExpr{op: "?", c: genArith(t, depth-1), a: genArith(t, depth-1), b: genArith(t, depth-1)}
 	default:
 		op := pbt.SampledFrom(arithBinary).Draw(t, "binary")
-		e := &arithExpr{op: op, a: genArith(t, depth-1), b: genArith(t, depth-1)}
-		if op == "**" {
-			// A small exponent: evalArith multiplies it out.
-			n := pbt.Int64Range(0, 12).Draw(t, "exponent")
-			e.b = &arithExpr{op: "num", num: n, text: arithNumber(t, n)}
-			if pbt.IntRange(0, 4).Draw(t, "negative exponent") == 0 {
-				e.b = &arithExpr{op: "-", a: e.b}
-			}
-		}
-		return e
+		return &arithExpr{op: op, a: genArith(t, depth-1), b: genArith(t, depth-1)}
 	}
 }
 
@@ -291,11 +283,10 @@ func (e *arithExpr) eval(eval bool) (int64, error) {
 		}
 		return 0, nil
 	}
-	r := int64(1)
-	for range b {
-		r *= a
-	}
-	return r, nil
+	// a ** b on 64 bits: modulo 2 ** 64.
+	m := new(big.Int).Lsh(big.NewInt(1), 64)
+	r := new(big.Int).Exp(big.NewInt(a), big.NewInt(b), m)
+	return int64(r.Uint64()), nil
 }
 
 // The value of a generated expression is that of a model of it: the same
