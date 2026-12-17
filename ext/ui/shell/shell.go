@@ -25,8 +25,8 @@ import (
 
 	"github.com/Shougo/goda.vim/sdk"
 
-	"github.com/Shougo/goda-term-ui-shell.vim/internal/kitty"
 	"github.com/Shougo/goda-term-ui-shell.vim/internal/pty"
+	"github.com/Shougo/goda-term.vim/kitty"
 	"github.com/Shougo/goda-term.vim/term"
 )
 

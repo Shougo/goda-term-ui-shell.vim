@@ -13,13 +13,13 @@ import (
 
 	"github.com/Shougo/goda.vim/sdk"
 
-	"github.com/Shougo/goda-term-ui-shell.vim/internal/kitty"
+	"github.com/Shougo/goda-term.vim/kitty"
 )
 
 // The images that a command shows with the kitty graphics protocol
-// (kitten icat): internal/kitty takes them out of its output, the renderer
-// keeps the lines of their markers, and the editor shows them there once
-// their lines are written (goda_term#ui#shell#_image()).
+// (kitten icat): goda-term.vim's kitty takes them out of its output, the
+// renderer keeps the lines of their markers, and the editor shows them
+// there once their lines are written (goda_term#ui#shell#_image()).
 
 // imageInfo is how the editor shows images (goda_term#ui#shell#_image_info()).
 type imageInfo struct {

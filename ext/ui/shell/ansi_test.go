@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Shougo/goda-term-ui-shell.vim/internal/kitty"
+	"github.com/Shougo/goda-term.vim/kitty"
 )
 
 func lines(r *renderer) []string {

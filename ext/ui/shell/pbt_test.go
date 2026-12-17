@@ -15,7 +15,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/Shougo/goda-term-ui-shell.vim/internal/kitty"
+	"github.com/Shougo/goda-term.vim/kitty"
 	"go.ymotongpoo.com/pbt"
 )
 

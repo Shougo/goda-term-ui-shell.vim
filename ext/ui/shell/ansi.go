@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Shougo/goda-term-ui-shell.vim/internal/kitty"
+	"github.com/Shougo/goda-term.vim/kitty"
 )
 
 // The output of a command, as lines with the highlights of their ANSI
@@ -15,8 +15,8 @@ import (
 // the escape sequences are dropped (full-screen programs are for the UI
 // terminal).  After \r or CSI G the line is overwritten only by text: with
 // none (git diff ends a line of CRLF with "\r" and an SGR) it stays, as in
-// a terminal. The images are those that internal/kitty took out of the
-// output, at their markers.
+// a terminal. The images are those that goda-term.vim's kitty took out of
+// the output, at their markers.
 
 // attr is what a span highlights: "fg", "bg" (with a color 0-15), "bold",
 // "italic", "underline".
