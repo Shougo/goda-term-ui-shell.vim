@@ -2,3 +2,5 @@ github.com/Shougo/goda-term.vim v0.5.0 h1:aVGCric62C5WcvpYFsZ7GG0dehoUWYrXo12kfZ
 github.com/Shougo/goda-term.vim v0.5.0/go.mod h1:idcUaV02c/9sWV/PNojw+mnt/enzUcNhA9Gzj1p1Rlw=
 github.com/Shougo/goda.vim v0.18.1 h1:Rj6XuEofrDzgy43n9AzfGCXvl4b1RLKenXfRjvKMakI=
 github.com/Shougo/goda.vim v0.18.1/go.mod h1:ohGPksso9XrqpdVRLS3TzoUtz2x3yMT8x+x+MnMpbM8=
+go.ymotongpoo.com/pbt v0.8.3 h1:QILJ4qDS8tw2II6MsJn03SD4ESraL4S0lGrnpcsqszw=
+go.ymotongpoo.com/pbt v0.8.3/go.mod h1:8KtxnDSoR8jBmKVtkWMNyqmf3+kjxE7E0A7yBeZD4Y0=
