@@ -67,7 +67,7 @@ func (source) Gather(ctx context.Context, h sdk.Host, c *cmp.Context) (cmp.Gathe
 	if command == "" {
 		names, _ := l[0].([]any)
 		for _, x := range names {
-			g.Items = append(g.Items, cmp.Item{Word: fmt.Sprint(x), Kind: "builtin"})
+			g.Items = append(g.Items, cmp.Item{Word: fmt.Sprint(x)})
 		}
 		return g, nil
 	}
