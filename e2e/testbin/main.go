@@ -13,7 +13,8 @@ import (
 func main() {
 	b := term.New()
 	b.AddUI(shell.New(shell.Params{
-		Builtins: map[string]shell.Builtin{"vimcall": vimcall},
+		Builtins:           map[string]shell.Builtin{"vimcall": vimcall},
+		BuiltinCompletions: map[string][]string{"vimcall": {"function", ""}},
 	}))
 	b.Main()
 }

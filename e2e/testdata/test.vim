@@ -439,6 +439,10 @@ function! s:shell() abort
     call s:check('history of time', index(readfile(history), 'time echo t') >= 0, v:true)
 
     " A builtin of the user (testbin: vimcall), and in $(...).
+    call s:check('builtin names', [index(b:goda_term_ui_shell_builtins, 'vimcall') >= 0,
+          \ index(b:goda_term_ui_shell_builtins, 'cd') >= 0], [1, 1])
+    call s:check('builtin completions', b:goda_term_ui_shell_builtin_completions,
+          \ #{vimcall: ['function', '']})
     call goda_term#ui#do_action('send', #{str: 'vimcall toupper abc'})
     call s:wait('getline("$") ==# "% "')
     call s:check('builtin of the user', getline(line('$') - 3, '$'),

@@ -72,6 +72,9 @@ type hlEnv struct {
 	cwd, home, path string
 	aliases         map[string]string
 	builtins        map[string]bool
+	// noFiles: no file is looked at (no kind of a command or of a path
+	// is wanted, AtCommand).
+	noFiles bool
 }
 
 // highlightSpans are the spans of the command line line: the words first
@@ -88,6 +91,48 @@ func highlightSpans(line string, env hlEnv) []hlSpan {
 	return append(out, inner...)
 }
 
+// WordAt is the word that input (the command line before the cursor)
+// ends with, being typed (empty after a blank), as the command line
+// highlights it: its start, and ok and a command (command "") or the
+// arg-th argument (from 1) of the command command. A command is at the
+// start of the line, after a separator (";", "&&", "|", a new line), after
+// an assignment, a precommand ("sudo", "time", ...) and its options, and
+// after the reserved words a command follows ("then", "do", ...). Not ok:
+// a word with quotes, variables or escapes, a comment, the file of a
+// redirection, the argument of an option of sudo.
+func WordAt(input string) (start int, command string, arg int, ok bool) {
+	words := scanWords(input)
+	start = len(input)
+	if n := len(words); n > 0 {
+		last := words[n-1]
+		switch {
+		case last.comment:
+			return start, "", 0, false
+		case last.end == len(input) && !last.separator && !last.redirect && !last.newline:
+			// The word being typed.
+			if !last.simple {
+				return last.start, "", 0, false
+			}
+			start, words = last.start, words[:n-1]
+		}
+	}
+	st := hlState{command: true}
+	env := hlEnv{noFiles: true}
+	for _, w := range words {
+		st.span(w, input[w.start:w.end], env)
+	}
+	switch {
+	case st.skip || st.file:
+		return start, "", 0, false
+	case st.command:
+		return start, "", 0, true
+	case st.name == "":
+		// (After "for".)
+		return start, "", 0, false
+	}
+	return start, st.name, st.args + 1, true
+}
+
 // hlState is where highlightSpans is in the command line.
 type hlState struct {
 	// command: the next word is the command (or an assignment, or an
@@ -97,6 +142,10 @@ type hlState struct {
 	// skip: the argument of an option of sudo; file: the file of a
 	// redirection.
 	skip, file bool
+	// name is the command (its text), args the number of its arguments
+	// so far ("": none, or not known).
+	name string
+	args int
 }
 
 // span is the span of the word w (raw: as typed), if any, and moves st past
@@ -121,16 +170,21 @@ func (st *hlState) span(w hlWord, raw string, env hlEnv) (hlSpan, bool) {
 	case w.separator:
 		// The next word is a command again.
 		kind = "separator"
-		st.command, st.pre, st.skip = true, "", false
+		st.command, st.pre, st.skip, st.name, st.args = true, "", false, "", 0
 	case st.skip:
 		// (The argument of an option of sudo.)
 		st.skip = false
 	case st.command:
 		return st.commandSpan(w, raw, env)
-	case strings.HasPrefix(raw, "-"):
-		kind = "option"
-	case w.simple && env.exists(w.text):
-		kind = "path"
+	default:
+		// An argument of the command.
+		st.args++
+		switch {
+		case strings.HasPrefix(raw, "-"):
+			kind = "option"
+		case w.simple && env.exists(w.text):
+			kind = "path"
+		}
 	}
 	return hlSpan{w.start, w.end, kind}, kind != ""
 }
@@ -159,13 +213,14 @@ func (st *hlState) commandSpan(w hlWord, raw string, env hlEnv) (hlSpan, bool) {
 		st.pre = w.text
 	} else {
 		st.command = false
+		st.name, st.args = w.text, 0
 	}
 	return hlSpan{w.start, w.end, kind}, kind != ""
 }
 
 // commandKind is the kind of the command w: what it runs.
 func (e hlEnv) commandKind(w hlWord) string {
-	if !w.simple {
+	if !w.simple || e.noFiles {
 		return ""
 	}
 	name := w.text
@@ -209,7 +264,7 @@ func (e hlEnv) abs(p string) string {
 
 // exists: the path p exists.
 func (e hlEnv) exists(p string) bool {
-	if p == "" || strings.HasPrefix(p, "~") && e.home == "" {
+	if e.noFiles || p == "" || strings.HasPrefix(p, "~") && e.home == "" {
 		return false
 	}
 	_, err := os.Stat(e.abs(p))

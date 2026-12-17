@@ -49,6 +49,11 @@ type Params struct {
 	// those of New only (not of the uiParams). A builtin of the shell, or
 	// a reserved word, of the same name is run instead.
 	Builtins map[string]Builtin `json:"-"`
+	// BuiltinCompletions are the completions of the arguments of the
+	// builtins, by name: the type of getcompletion() of each argument
+	// ("function", "file", ...; "": none), the last one that of those
+	// after it (the source shellbuiltin).
+	BuiltinCompletions map[string][]string `json:"builtinCompletions"`
 	// CommandLineHighlights are the groups of the command line being typed,
 	// by kind (DefaultCommandLineHighlights; "": none).
 	CommandLineHighlights map[string]string `json:"commandLineHighlights"`
@@ -241,6 +246,17 @@ func (t *instance) Redraw(ctx context.Context, h sdk.Host, a term.Args) error {
 		return err
 	}
 	if _, err := h.Call(ctx, "setbufvar", bufnr, "goda_term_ui_shell_prompt_pattern", p.PromptPattern); err != nil {
+		return err
+	}
+	// The names of the builtins, for a completion of the command lines.
+	if _, err := h.Call(ctx, "setbufvar", bufnr, "goda_term_ui_shell_builtins", t.builtinNames()); err != nil {
+		return err
+	}
+	completions := p.BuiltinCompletions
+	if completions == nil {
+		completions = map[string][]string{}
+	}
+	if _, err := h.Call(ctx, "setbufvar", bufnr, "goda_term_ui_shell_builtin_completions", completions); err != nil {
 		return err
 	}
 	_, err = h.Call(ctx, "goda_term#ui#_init_variables", a.Options.Name, "shell", bufnr, cwd)

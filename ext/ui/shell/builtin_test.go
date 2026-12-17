@@ -127,4 +127,9 @@ func TestUserBuiltinsParams(t *testing.T) {
 	if !in.isBuiltin("x") || !in.isBuiltin("cd") {
 		t.Error("x or cd is not a builtin")
 	}
+	names := in.builtinNames()
+	if !slices.IsSorted(names) || !slices.Contains(names, "x") || !slices.Contains(names, "cd") ||
+		!slices.Contains(names, "break") {
+		t.Errorf("builtinNames %q", names)
+	}
 }

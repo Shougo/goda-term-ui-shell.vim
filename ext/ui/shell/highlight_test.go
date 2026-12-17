@@ -127,3 +127,56 @@ func TestCommandLineSpans(t *testing.T) {
 		}
 	}
 }
+
+func TestWordAt(t *testing.T) {
+	type pos struct {
+		start   int
+		command string
+		arg     int
+		ok      bool
+	}
+	for input, want := range map[string]pos{
+		"":                   {0, "", 0, true},
+		"  ":                 {2, "", 0, true},
+		"vi":                 {0, "", 0, true},
+		"ls ":                {3, "ls", 1, true},
+		"ls fo":              {3, "ls", 1, true},
+		"ls; vi":             {4, "", 0, true},
+		"ls;vi":              {3, "", 0, true},
+		"ls | vi":            {5, "", 0, true},
+		"ls && ":             {6, "", 0, true},
+		"ls || ":             {6, "", 0, true},
+		"{ vi":               {2, "", 0, true},
+		"! vi":               {2, "", 0, true},
+		"if vi":              {3, "", 0, true},
+		"if true; then vi":   {14, "", 0, true},
+		"for i in a; do vi":  {15, "", 0, true},
+		"for vi":             {4, "", 0, false},
+		"while ":             {6, "", 0, true},
+		"time vi":            {5, "", 0, true},
+		"command vi":         {8, "", 0, true},
+		"command vimcall to": {16, "vimcall", 1, true},
+		"sudo -u root vi":    {13, "", 0, true},
+		"sudo -u ro":         {8, "", 0, false},
+		"a=1 vi":             {4, "", 0, true},
+		"a=1 vimcall x go":   {14, "vimcall", 2, true},
+		"vimcall goda#ex":    {8, "vimcall", 1, true},
+		"vim dir/fo":         {4, "vim", 1, true},
+		"echo then ":         {10, "echo", 2, true},
+		"echo a b c":         {9, "echo", 3, true},
+		"echo -n ":           {8, "echo", 2, true},
+		"ls > ou":            {5, "", 0, false},
+		"ls >ou":             {4, "", 0, false},
+		"ls > out ":          {9, "ls", 1, true},
+		"ls > out; vi":       {10, "", 0, true},
+		"echo 'a; ":          {5, "", 0, false},
+		"echo $HO":           {5, "", 0, false},
+		"ls # x ":            {7, "", 0, false},
+		"ls\nvi":             {3, "", 0, true},
+		"git commit -m x ":   {16, "git", 4, true},
+	} {
+		if s, c, a, ok := WordAt(input); (pos{s, c, a, ok}) != want {
+			t.Errorf("%q: %d %q %d %v, want %+v", input, s, c, a, ok, want)
+		}
+	}
+}

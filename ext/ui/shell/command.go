@@ -3,8 +3,10 @@ package shell
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Shougo/goda-term.vim/term"
@@ -99,6 +101,14 @@ func commandArgs(args []string) (mode byte, std bool, names []string, err error)
 // isBuiltin: name is a builtin.
 func (t *instance) isBuiltin(name string) bool {
 	return t.builtins()[name] != nil || name == "break" || name == "continue"
+}
+
+// builtinNames are the names of the builtins (those of the user too),
+// sorted.
+func (t *instance) builtinNames() []string {
+	names := append(slices.Collect(maps.Keys(t.builtins())), "break", "continue")
+	slices.Sort(names)
+	return names
 }
 
 // stripCommand is the stages with "command" taken out where it runs a

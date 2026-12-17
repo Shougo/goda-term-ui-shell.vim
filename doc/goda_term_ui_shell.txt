@@ -253,7 +253,36 @@ is 0).  As the other builtins, it is not in a pseudo terminal (it cannot
 read the input), and it cannot be in a pipe or have redirections.  "type"
 and "command -v" say it is a builtin, and the command line highlights it as
 one.  A builtin of the shell ("cd", "test", ...) or a reserved word ("if",
-"for", ...) of the same name is run instead of it.
+"for", ...) of the same name is run instead of it.  Their names are
+completed by the source "shellbuiltin" (|goda-term-ui-shell-completion|).
+
+					*goda-term-ui-shell-completion*
+The source "shellbuiltin" of goda-cmp.vim completes what neither zsh nor
+":!" knows: the names of the builtins (those of your own too), and their
+arguments of the types of "builtinCompletions" (|getcompletion()|: the
+functions of Vim after "vimcall", say).  Add it to the binary of
+goda-cmp.vim (not to that of goda-term.vim), and to the sources of the
+filetype "goda-term-shell", with a source of the commands (shellnative or
+shell of goda-cmp-ext): >go
+	import "github.com/Shougo/goda-term-ui-shell.vim/ext/source/shellbuiltin"
+
+	b.AddSource(shellbuiltin.New())
+	b.PatchFiletype("goda-term-shell", cmp.Config{
+		Sources: []string{"shellbuiltin", "shellnative", "around"},
+	})
+<
+and the completions of your builtins to the params of the UI: >go
+	b.AddUI(shell.New(shell.Params{
+		Builtins:           map[string]shell.Builtin{"vimcall": vimcall},
+		BuiltinCompletions: map[string][]string{"vimcall": {"function", ""}},
+	}))
+<
+It reads the command line as the command line highlights it
+("commandLineHighlights"): a name where a command starts (at the start of
+the line, after ";", "&&", "|", an assignment, "sudo" or "time", "then"
+or "do", ...), an argument after the name of a builtin.  A word with
+quotes, variables or escapes is not completed.  It offers none in another
+buffer, nor on the command line.
 
 						*goda-term-ui-shell-images*
 The images a command shows with the kitty graphics protocol (kitten icat)
@@ -293,6 +322,16 @@ aliases			(dict)
 ansiColorHighlights	(dict)
 		The highlights of the output: "fgs" and "bgs" (16 highlight
 		groups of the ANSI colors), "bold", "italic", "underline".
+
+builtinCompletions	(dict)
+		The completions of the arguments of the builtins, by name, for
+		the source "shellbuiltin" (|goda-term-ui-shell-completion|):
+		the type of |getcompletion()| of each argument ("function",
+		"file", "dir", "customlist,MyComplete", ...; "": none), the
+		last one that of the arguments after it: >vim
+		#{vimcall: ['function', ''], view: ['file']}
+<		(vimcall completes its first argument, a function; view, all
+		of them, files.)
 
 commandLineHighlights	(dict)
 		The highlights of the command line being typed, as
@@ -420,6 +459,15 @@ b:goda_term_program_status
 		entered, with b:goda_term_program_status_unseen |v:true|.
 		The source term_tab of goda-term.vim shows it.  A builtin
 		alone (cd, ...) changes nothing.
+
+b:goda_term_ui_shell_builtins
+		The names of the builtins (|goda-term-ui-shell-builtins| too),
+		sorted: for a completion of the command lines (the source
+		"shellbuiltin", |goda-term-ui-shell-completion|).
+
+b:goda_term_ui_shell_builtin_completions
+		"builtinCompletions" of the params, for the source
+		"shellbuiltin".
 
 FUNCTIONS                                        *goda-term-ui-shell-functions*
 
