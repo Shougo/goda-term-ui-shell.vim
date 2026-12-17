@@ -296,10 +296,6 @@ func (p *arithParser) variable(name string, eval bool) (int64, error) {
 // parseArithNumber is a number of C: decimal, "0x" hexadecimal or "0"
 // octal, or "base#digits" (2 to 36).
 func parseArithNumber(s string) (int64, error) {
-	if strings.ContainsAny(s, "_oObB") {
-		// (Not of ParseUint: "1_000", "0o7", "0b1".)
-		return 0, errors.New("bad number")
-	}
 	if b, digits, ok := strings.Cut(s, "#"); ok {
 		base, err := strconv.Atoi(b)
 		if err != nil || base < 2 || base > 36 {
@@ -307,6 +303,11 @@ func parseArithNumber(s string) (int64, error) {
 		}
 		v, err := strconv.ParseUint(digits, base, 64)
 		return int64(v), err
+	}
+	if prefix := strings.ToLower(s[:min(len(s), 2)]); strings.Contains(s, "_") || prefix == "0o" || prefix == "0b" {
+		// Not of C, but of ParseUint: "1_000", "0o7", "0b1" (the "b" of
+		// "0xb" is a digit).
+		return 0, errors.New("bad number")
 	}
 	v, err := strconv.ParseUint(s, 0, 64)
 	return int64(v), err
