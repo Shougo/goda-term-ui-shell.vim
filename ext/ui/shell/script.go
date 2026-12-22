@@ -3,6 +3,7 @@ package shell
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -229,7 +230,7 @@ func (p *scriptParser) list(ends []string) (*listNode, error) {
 			}
 			return l, nil
 		}
-		if t.kind == tokWord && containsWord(ends, t.text) {
+		if t.kind == tokWord && slices.Contains(ends, t.text) {
 			return l, nil
 		}
 		if t.kind == tokOp {
@@ -243,20 +244,11 @@ func (p *scriptParser) list(ends []string) (*listNode, error) {
 		switch t := p.peek(); {
 		case t.kind == tokOp && t.text == ";", t.kind == tokNewline:
 			p.next()
-		case t.kind == tokEOF, t.kind == tokWord && containsWord(ends, t.text):
+		case t.kind == tokEOF, t.kind == tokWord && slices.Contains(ends, t.text):
 		default:
 			return nil, fmt.Errorf("syntax error near %q", t.text)
 		}
 	}
-}
-
-func containsWord(words []string, w string) bool {
-	for _, x := range words {
-		if x == w {
-			return true
-		}
-	}
-	return false
 }
 
 func (p *scriptParser) andOr(ends []string) (*andOrNode, error) {
@@ -329,7 +321,7 @@ func (p *scriptParser) command(ends []string) (scriptNode, error) {
 	}
 	// What can be after a compound command.
 	switch t := p.peek(); {
-	case t.kind == tokWord && !containsWord(ends, t.text):
+	case t.kind == tokWord && !slices.Contains(ends, t.text):
 		return nil, fmt.Errorf("%q after a compound command (its redirections are not supported)", t.text)
 	case isWord(t, "|") || t.kind == tokOp && t.text == "|":
 		return nil, errors.New("a compound command cannot be in a pipe")

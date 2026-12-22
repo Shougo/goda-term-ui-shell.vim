@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strconv"
 	"syscall"
 )
@@ -48,7 +49,7 @@ func leaderCmd(path string, args, env []string, fd int) (*exec.Cmd, error) {
 		env = os.Environ()
 	}
 	cmd := exec.Command(exe, append([]string{path}, args...)...)
-	cmd.Env = append(env[:len(env):len(env)], leaderEnv+"="+strconv.Itoa(fd))
+	cmd.Env = append(slices.Clip(env), leaderEnv+"="+strconv.Itoa(fd))
 	return cmd, nil
 }
 
@@ -73,8 +74,7 @@ func lead(fd string, args []string) int {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	code := 0
 	if err := cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) {
+		if _, ok := errors.AsType[*exec.ExitError](err); !ok {
 			fmt.Fprintln(os.Stderr, "goda-term:", err)
 			code = 127
 		}

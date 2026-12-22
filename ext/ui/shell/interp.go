@@ -6,6 +6,7 @@ import (
 	"log"
 	"maps"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -235,10 +236,7 @@ func (in *interp) words(words []string) ([]string, error) {
 		return nil, nil
 	}
 	_, cwd, _ := in.t.get()
-	line := "for"
-	for _, w := range words {
-		line += " " + w
-	}
+	line := "for " + strings.Join(words, " ")
 	// (As the words of a command, "for": no assignments.)
 	cl, err := parseCommandLine(cwd, line, mapLookup(in.lookup()), in.substituter())
 	if err != nil {
