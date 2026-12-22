@@ -602,20 +602,20 @@ var (
 )
 
 // isProgressOverwriteLine: next is prev, a progress line, with other
-// counts (ddt-ui-shell overwrites those).
+// counts (ddt-ui-shell overwrites those). It is asked for every line of an
+// output, so how much the lines start the same, which is cheap and false for
+// most of them, is looked at before the patterns.
 func isProgressOverwriteLine(prev, next string) bool {
-	if !isProgressLike(prev) || !isProgressLike(next) {
-		return false
-	}
-	p, n := normalizeProgress(prev), normalizeProgress(next)
-	if p == "" || p != n {
-		return false
-	}
+	n := min(len(prev), len(next))
 	prefix := 0
-	for prefix < min(len(prev), len(next)) && prev[prefix] == next[prefix] {
+	for prefix < n && prev[prefix] == next[prefix] {
 		prefix++
 	}
-	return prefix >= max(12, min(len(prev), len(next))*7/10)
+	if prefix < max(12, n*7/10) || !isProgressLike(prev) || !isProgressLike(next) {
+		return false
+	}
+	norm := normalizeProgress(prev)
+	return norm != "" && norm == normalizeProgress(next)
 }
 
 func isProgressLike(s string) bool {

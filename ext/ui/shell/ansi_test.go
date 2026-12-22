@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -182,5 +183,47 @@ func TestParseParams(t *testing.T) {
 	r.write("\x1b[58:2::1:2:3;1mx\n")
 	if got := r.lines[0].spans; !reflect.DeepEqual(got, []span{{1, 1, "bold", 0}}) {
 		t.Errorf("58: %+v", got)
+	}
+}
+
+func TestIsProgressOverwriteLine(t *testing.T) {
+	for _, c := range []struct {
+		prev, next string
+		want       bool
+	}{
+		{"Downloading the archive 10%", "Downloading the archive 20%", true},
+		{"Downloading file 1 of 9", "Downloading file 2 of 9", true},
+		// The same start, but no progress.
+		{"version number 10 found", "version number 11 found", false},
+		// A progress of something else.
+		{"Downloading file 1 of 9", "Downloading font 1 of 9", false},
+		// The start they share is too short.
+		{"step 1/10", "step 2/10", false},
+		{"10% of the files are done", "20% of the files are done", false},
+		{"", "", false},
+	} {
+		if got := isProgressOverwriteLine(c.prev, c.next); got != c.want {
+			t.Errorf("isProgressOverwriteLine(%q, %q) = %v", c.prev, c.next, got)
+		}
+	}
+}
+
+// BenchmarkRenderer is the output of a command of 10000 lines with colors
+// and numbers, read by chunks.
+func BenchmarkRenderer(b *testing.B) {
+	var sb strings.Builder
+	for i := range 10000 {
+		fmt.Fprintf(&sb, "\x1b[32mline %d\x1b[0m: some output text of a build\n", i)
+	}
+	out := sb.String()
+	b.ReportAllocs()
+	for b.Loop() {
+		r := newRenderer()
+		for d := out; d != ""; {
+			n := min(len(d), 4096)
+			r.write(d[:n])
+			r.take()
+			d = d[n:]
+		}
 	}
 }
