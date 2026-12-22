@@ -3,29 +3,11 @@
 package e2e
 
 import (
-	"context"
-	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"testing"
-	"time"
-)
 
-// editor is the executable of Vim or Neovim: $GODA_VIM or $GODA_NVIM, or
-// the one in PATH.
-func editor(t *testing.T, env, name string) string {
-	t.Helper()
-	if p := os.Getenv(env); p != "" {
-		return p
-	}
-	p, err := exec.LookPath(name)
-	if err != nil {
-		t.Skipf("no %s", name)
-	}
-	return p
-}
+	"github.com/Shougo/goda.vim/sdk/e2etest"
+)
 
 // setup builds the binary and returns the environment of the scenario.
 func setup(t *testing.T) []string {
@@ -33,94 +15,30 @@ func setup(t *testing.T) []string {
 	return setupBinary(t, "./testbin")
 }
 
-// resultFile is where the scenario writes its result.
-func resultFile(env []string) string {
-	for _, e := range env {
-		if v, ok := strings.CutPrefix(e, "GODA_TERM_RESULT="); ok {
-			return v
-		}
-	}
-	return ""
-}
-
 // setupBinary builds the binary of pkg and returns the environment of a
 // scenario.
 func setupBinary(t *testing.T, pkg string) []string {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("-short")
-	}
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "goda-term")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	if out, err := exec.Command("go", "build", "-o", bin, pkg).CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
-	}
+	bin := e2etest.Build(t, "goda-term", pkg)
 	root, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return append(environ(),
+	return append(e2etest.Environ(),
 		// The Vim script of goda.vim and goda-term.vim: the modules this
 		// module requires.
-		"GODA_VIM_DIR="+moduleDir(t, "github.com/Shougo/goda.vim"),
-		"GODA_TERM_DIR="+moduleDir(t, "github.com/Shougo/goda-term.vim"),
+		"GODA_VIM_DIR="+e2etest.ModuleDir(t, "github.com/Shougo/goda.vim"),
+		"GODA_TERM_DIR="+e2etest.ModuleDir(t, "github.com/Shougo/goda-term.vim"),
 		"GODA_TERM_UI_DIR="+root,
 		"GODA_TERM_BINARY="+bin,
 		"GODA_TERM_RESULT="+filepath.Join(dir, "result"),
 	)
 }
 
-// environ is that of the test without the variables of a Vim or a Neovim
-// it may run in (a terminal of it, goda-term-ui-shell.vim): their runtime
-// ($VIMRUNTIME of Neovim for Vim, say) would be that of the editor of the
-// test, without its syntax and highlights.
-func environ() []string {
-	var env []string
-	for _, e := range os.Environ() {
-		name, _, _ := strings.Cut(e, "=")
-		switch name {
-		case "VIM", "VIMRUNTIME", "MYVIMRC", "VIMINIT", "NVIM", "NVIM_LISTEN_ADDRESS":
-			continue
-		}
-		env = append(env, e)
-	}
-	return env
-}
-
-// moduleDir is the directory of the module path this module requires.
-func moduleDir(t *testing.T, path string) string {
-	t.Helper()
-	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", path).Output()
-	if err != nil {
-		t.Fatalf("go list %s: %v", path, err)
-	}
-	return strings.TrimSpace(string(out))
-}
-
 func run(t *testing.T, env []string, name string, args ...string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	b, rerr := os.ReadFile(resultFile(env))
-	if rerr != nil {
-		t.Fatalf("no result (%v): %v\n%s", err, rerr, out)
-	}
-	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
-	ok := false
-	for _, l := range lines {
-		if l == "ok" {
-			ok = true
-		}
-	}
-	if !ok {
-		t.Errorf("%s", strings.Join(lines, "\n"))
-	}
+	e2etest.Run(t, env, "GODA_TERM_RESULT", name, args...)
 }
 
 func script(t *testing.T) string {
@@ -133,14 +51,14 @@ func script(t *testing.T) string {
 }
 
 func TestVim(t *testing.T) {
-	vim := editor(t, "GODA_VIM", "vim")
+	vim := e2etest.Editor(t, "GODA_VIM", "vim")
 	env := setup(t)
 	run(t, env, vim, "-N", "-u", "NONE", "-i", "NONE", "-n", "--not-a-term",
 		"-S", script(t))
 }
 
 func TestNeovim(t *testing.T) {
-	nvim := editor(t, "GODA_NVIM", "nvim")
+	nvim := e2etest.Editor(t, "GODA_NVIM", "nvim")
 	env := setup(t)
 	run(t, env, nvim, "--headless", "--clean", "-n", "-S", script(t))
 }
