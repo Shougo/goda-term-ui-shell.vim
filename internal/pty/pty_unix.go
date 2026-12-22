@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	termpty "github.com/Shougo/goda-term.vim/pty"
 )
 
 // startFailed, when set (by the tests), tells about the terminal of a
@@ -43,7 +45,7 @@ func CanPipe() bool { return true }
 // others.  The others cannot open /dev/tty (a sudo there cannot ask its
 // password), and do not get SIGWINCH.
 func startPipeline(p *Pty, stages []Stage, o Options) error {
-	master, slave, err := open()
+	master, slave, err := termpty.Open()
 	if err != nil {
 		return err
 	}
