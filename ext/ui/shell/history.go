@@ -2,6 +2,7 @@ package shell
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -92,6 +93,11 @@ func appendHistory(path, line string, limit int) error {
 // trimHistory keeps the last limit entries (without consecutive duplicates),
 // through a temporary file, so that a crash leaves the old one.
 func trimHistory(path string, limit int) error {
+	// The file of a symbolic link: the link stays.
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err

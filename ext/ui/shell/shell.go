@@ -271,8 +271,12 @@ func startDirectory(ctx context.Context, h sdk.Host, p Params, a term.Args) (cwd
 	if cwd == "" {
 		cwd = a.Context.Cwd
 	}
-	if v, err := h.Call(ctx, "expand", cwd); err == nil {
-		cwd, _ = v.(string)
+	if !isDir(cwd) {
+		// (expand() runs a command in backquotes, and matches "[x]": not
+		// for a directory that is there.)
+		if v, err := h.Call(ctx, "expand", cwd); err == nil {
+			cwd, _ = v.(string)
+		}
 	}
 	if isDir(cwd) {
 		return cwd, true, nil
@@ -406,7 +410,7 @@ func quote(dir string) string {
 	if runtime.GOOS == "windows" {
 		return `"` + dir + `"`
 	}
-	return "'" + dir + "'"
+	return shellQuote(dir)
 }
 
 func (t *instance) newCdPrompt(ctx context.Context, h sdk.Host, p Params, dir string) error {
@@ -459,8 +463,16 @@ func (t *instance) chdir(ctx context.Context, h sdk.Host, dir string) (bool, err
 // or "".
 func (t *instance) expandDirectory(ctx context.Context, h sdk.Host, path string) string {
 	_, cwd, _ := t.get()
-	v, _ := h.Call(ctx, "expand", path)
-	expanded, _ := v.(string)
+	expanded := path
+	if !filepath.IsAbs(path) || !isDir(path) {
+		if strings.Contains(path, "`") {
+			// A command line: expand() would run what is in the
+			// backquotes, which the command line runs itself.
+			return ""
+		}
+		v, _ := h.Call(ctx, "expand", path)
+		expanded, _ = v.(string)
+	}
 	abs := filepath.IsAbs(expanded)
 	if !abs && !strings.HasPrefix(path, "./") && !strings.HasPrefix(path, "..") && !strings.HasSuffix(path, "/") {
 		return ""

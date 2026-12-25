@@ -73,3 +73,24 @@ func TestHistoryBackslash(t *testing.T) {
 		t.Errorf("read %q", got)
 	}
 }
+
+// The history file is a symbolic link (of dotfiles): it stays one.
+func TestHistoryLink(t *testing.T) {
+	dir := t.TempDir()
+	path, link := filepath.Join(dir, "history"), filepath.Join(dir, "link")
+	if err := os.WriteFile(path, []byte("a\nb\nc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path, link); err != nil {
+		t.Skip(err)
+	}
+	if err := trimHistory(link, 2); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "b\nc\n" {
+		t.Errorf("the file of the link %q", b)
+	}
+	if st, err := os.Lstat(link); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link is replaced: %v %v", st, err)
+	}
+}

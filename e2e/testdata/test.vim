@@ -248,6 +248,11 @@ function! s:shell() abort
     call s:wait('index(getline(1, "$"), "<a  b><c><d>") >= 0 && getline("$") ==# "% "')
     call goda_term#ui#do_action('send', #{str: "greet $(echo x | tr x y)"})
     call s:wait('index(getline(1, "$"), "aliased y") >= 0 && getline("$") ==# "% "')
+    " (Once: the command in the backquotes is not run to find a directory.)
+    let ran = tempname()
+    call goda_term#ui#do_action('send', #{str: 'echo ran`echo x >> ' . ran . '`'})
+    call s:wait('getline("$") ==# "% " && index(getline(1, "$"), "ran") >= 0')
+    call s:check('backquotes', readfile(ran), ['x'])
     call goda_term#ui#do_action('send', #{str: "echo `echo b` $((6 * 7))"})
     call s:wait('index(getline(1, "$"), "b 42") >= 0 && getline("$") ==# "% "')
     " A substitution runs out of the action: Vim does not wait for it, and
