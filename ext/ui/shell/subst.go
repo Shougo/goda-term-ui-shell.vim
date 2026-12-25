@@ -20,9 +20,9 @@ import (
 // errSubstList: commands one after another in a substitution.
 var errSubstList = errors.New(`only one command (or a pipe) can be in "$(...)"`)
 
-// noSubst runs no substitution: its output is nothing (the command line is
-// only looked at).
-func noSubst(string) (string, error) { return "", nil }
+// noSubst runs no substitution: its output is "1" (the command line is
+// only looked at; with nothing, "> $(cmd)" has no file).
+func noSubst(string) (string, error) { return "1", nil }
 
 // substituter runs the substitutions of a command line, in the directory
 // of the shell, with the variables of lookup, and environ (the

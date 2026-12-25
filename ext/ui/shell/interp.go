@@ -333,9 +333,9 @@ func (in *interp) simple(line string) int {
 	// "time" first: the substitutions of the command after it run once,
 	// with it.
 	hasSubst := false
-	look := func(string) (string, error) {
+	look := func(s string) (string, error) {
 		hasSubst = true
-		return "", nil
+		return noSubst(s)
 	}
 	lookup := in.lookup()
 	stages, err := t.parse(cwd, in.p, line, lookup, look)

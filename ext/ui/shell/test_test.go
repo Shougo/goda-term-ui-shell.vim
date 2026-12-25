@@ -51,6 +51,9 @@ func TestEvalTest(t *testing.T) {
 		"3 -gt 2 -o 1 -ge 2":  true,
 		"( a = b -o x ) -a y": true,
 		"!":                   true,
+		"! = y":               false,
+		"! = !":               true,
+		"! a = b":             true,
 		"-n":                  true,
 		"-L file":             false,
 	} {

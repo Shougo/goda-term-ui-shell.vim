@@ -329,6 +329,10 @@ function! s:shell() abort
     call s:wait('getline("$") ==# "% " && filereadable(' . string(file) . ')'
           \ . ' && readfile(' . string(file) . ') ==# ["to-file"]')
     call s:check('redirect output', index(getline(1, '$'), 'to-file'), -1)
+    call goda_term#ui#do_action('send', #{str: 'echo to-subst > $(echo subst.txt)'})
+    let subst = dir . '/subst.txt'
+    call s:wait('getline("$") ==# "% " && filereadable(' . string(subst) . ')'
+          \ . ' && readfile(' . string(subst) . ') ==# ["to-subst"]')
     call goda_term#ui#do_action('send', #{str: 'cat < redirect.txt'})
     call s:wait('getline("$") ==# "% " && index(getline(1, "$"), "to-file") >= 0')
     call goda_term#ui#do_action('send', #{str: "sh -c 'echo to-err >&2' 2>> redirect.txt"})

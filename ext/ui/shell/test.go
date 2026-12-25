@@ -68,8 +68,11 @@ func (e *testExpr) and() (bool, error) {
 }
 
 func (e *testExpr) not() (bool, error) {
-	// "!" alone is a string ("test !").
-	if a, _ := e.peek(0); a == "!" && e.i+1 < len(e.args) {
+	// "!" alone is a string ("test !"), and one compared too
+	// ("test ! = x").
+	op, _ := e.peek(1)
+	compared := isTestBinary(op) && len(e.args) == e.i+3
+	if a, _ := e.peek(0); a == "!" && e.i+1 < len(e.args) && !compared {
 		e.i++
 		ok, err := e.not()
 		return !ok, err
