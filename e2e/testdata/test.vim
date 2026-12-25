@@ -373,6 +373,9 @@ function! s:shell() abort
     call s:check('get_input insert', g:input, 'echo a')
     call goda_term#ui#do_action('executeLine')
     call s:wait('index(getline(1, "$"), "again") >= 0 && getline("$") ==# "% "')
+    call goda_term#ui#do_action('setCommandLine', #{str: 'echo あい'})
+    call cursor('$', len('% echo あ'))
+    call s:check('get_input multibyte', goda_term#ui#get_input(), 'echo あ')
     call goda_term#ui#do_action('setCommandLine', #{str: 'pushed'})
     call goda_term#ui#do_action('pushBufferStack')
     call s:check('pushBufferStack', getline('$'), '% ')
@@ -472,6 +475,24 @@ function! s:shell() abort
     call s:check('list', getline(lnum + 1, lnum + 4), ['l1', 'goda-term: exit 1', 'l3', dir . '/sub'])
     call s:check('list cd', getcwd(), dir . '/sub')
     call s:check('list history', readfile(history)[-1], line)
+    " In the tab page of the shell, not in that entered meanwhile.
+    let shell_tab = tabpagenr()
+    let shell_win = win_getid()
+    call goda_term#ui#do_action('send', #{str: 'sleep 0.5 && cd ..'})
+    tabnew
+    call s:wait('gettabvar(' . shell_tab . ', "goda_term_ui_last_directory") ==# ' . string(dir))
+    call s:check('cd in another tab page',
+          \ [getcwd(), exists('t:goda_term_ui_last_directory')], [dir . '/sub', 0])
+    tabclose
+    call win_gotoid(shell_win)
+    call s:check('cd in its tab page', getcwd(), dir)
+    call s:wait('getline("$") ==# "% "')
+    call goda_term#ui#do_action('cd', #{directory: dir . '/sub'})
+    " The output that looks like a user prompt stays above the new prompt.
+    call goda_term#ui#do_action('send', #{str: "printf '| a table\\n'"})
+    call s:wait('getline("$") ==# "% " && getline(line("$") - 2) ==# "| a table"')
+    call goda_term#ui#do_action('setCommandLine', #{str: ''})
+    call s:check('output of "|"', getline(line('$') - 2, '$'), ['| a table', '| user', '% '])
     " "&&" at the end: the next command in the next line.
     call goda_term#ui#do_action('setCommandLine', #{str: 'echo m1 &&'})
     call goda_term#ui#do_action('executeLine')

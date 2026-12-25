@@ -454,8 +454,9 @@ func (t *instance) chdir(ctx context.Context, h sdk.Host, dir string) (bool, err
 	}
 	t.mu.Lock()
 	t.oldCwd, t.cwd = t.cwd, abs
+	bufnr := t.bufnr
 	t.mu.Unlock()
-	_, err := h.Call(ctx, "goda_term#ui#shell#_cd", abs)
+	_, err := h.Call(ctx, "goda_term#ui#shell#_cd", abs, bufnr)
 	return err == nil, err
 }
 

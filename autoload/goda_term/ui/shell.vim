@@ -89,7 +89,11 @@ function! goda_term#ui#shell#_new_command_line(bufnr, params, command_line) abor
     " The user prompt of the prompt replaced goes too.
     let pos = -1
     let check = len(lines) - 1
-    while check > 0 && lines[check - 1] =~# '^' . a:params.userPromptPattern
+    " (Not more: the output above it may look like one, a table of "|".)
+    let first = len(lines) - getbufvar(a:bufnr, 'goda_term_ui_shell_user_prompt', {})
+          \ ->get('lines', 0)
+    while check > 0 && check >= first
+          \ && lines[check - 1] =~# '^' . a:params.userPromptPattern
       let pos = check
       let check -= 1
     endwhile
@@ -231,15 +235,22 @@ endfunction
 function! goda_term#ui#shell#_input(pattern, prompt) abort
   let prompt_lnum = s:prompt_lnum()
   if prompt_lnum > 0 && line('.') > prompt_lnum
-    let end = col('.') - (mode() ==# 'n' ? 1 : 2)
-    return end < 0 ? '' : getline('.')[: end]
+    return s:before_cursor(getline('.'), 0)
   endif
   let line = getline('.')
   let input = line !~# a:pattern && line('.') != line('$') ? ''
         \ : s:strip_prompt(line, a:pattern, a:prompt)
   " The cursor column is of the line, which has the prompt.
-  let end = col('.') - (mode() ==# 'n' ? 1 : 2) - (len(line) - len(input))
-  return end < 0 ? '' : input[: end]
+  return s:before_cursor(input, len(line) - len(input))
+endfunction
+
+" {text}, the current line without its first {removed} bytes, before the
+" cursor; in Normal mode with the character under it.
+function! s:before_cursor(text, removed) abort
+  let col = col('.') - 1 - a:removed
+  let before = strpart(a:text, 0, col)
+  return mode() ==# 'n' && col >= 0
+        \ ? before . matchstr(a:text, '.', col) : before
 endfunction
 
 " The command line goes on in a new line (a quote not closed, a backslash
@@ -377,11 +388,29 @@ function! goda_term#ui#shell#_append(bufnr, lines) abort
   call appendbufline(a:bufnr, '$', a:lines)
 endfunction
 
-" The directory {dir} is the current one.
-function! goda_term#ui#shell#_cd(dir) abort
-  let t:goda_term_ui_last_directory = a:dir
-  call chdir(a:dir)
-  doautocmd <nomodeline> DirChanged
+" The directory {dir} is that of the shell of {bufnr}: of its tab pages (it
+" may be left meanwhile: "make && cd build").
+function! goda_term#ui#shell#_cd(dir, bufnr = bufnr('%')) abort
+  for tabnr in range(1, tabpagenr('$'))
+    let current = tabnr == tabpagenr()
+    if gettabvar(tabnr, 'goda_term_ui_last_bufnr', -1) != a:bufnr
+          \ && !(current && bufnr('%') == a:bufnr)
+      continue
+    endif
+    call settabvar(tabnr, 'goda_term_ui_last_directory', a:dir)
+    if current
+      call chdir(a:dir)
+      doautocmd <nomodeline> DirChanged
+    else
+      let cwd = getcwd()
+      call win_execute(win_getid(tabpagewinnr(tabnr), tabnr),
+            \ 'tcd ' . fnameescape(a:dir))
+      if getcwd() !=# cwd
+        " (Vim stays there.)
+        noautocmd call chdir(cwd)
+      endif
+    endif
+  endfor
 endfunction
 
 " How the images of the output of {bufnr} are shown, before a command
