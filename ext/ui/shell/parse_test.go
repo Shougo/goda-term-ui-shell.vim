@@ -165,6 +165,8 @@ func TestGlobShell(t *testing.T) {
 		}
 	}
 	getenv := func(string) (string, bool) { return "", false }
+	// Typed with "/" on Windows too: an unquoted backslash is an escape.
+	slash := filepath.ToSlash(dir)
 	for in, want := range map[string][]string{
 		"*":              {"-rf", "a", "b", "sub"},
 		"?":              {"a", "b"},
@@ -177,8 +179,8 @@ func TestGlobShell(t *testing.T) {
 		"*/*":            {"sub/c"},
 		"sub/.*":         {"sub/.d"},
 		"a/*/":           {"a/*/"},
-		dir + "/*":       {dir + "/-rf", dir + "/a", dir + "/b", dir + "/sub"},
-		dir + "/*/":      {dir + "/sub/"},
+		slash + "/*":     {slash + "/-rf", slash + "/a", slash + "/b", slash + "/sub"},
+		slash + "/*/":    {slash + "/sub/"},
 		"../*/[!a]":      {"b"},
 		"nothing[!a]*/":  {"nothing[!a]*/"},
 		".git/con[!a]*g": {".git/config"},
@@ -186,9 +188,6 @@ func TestGlobShell(t *testing.T) {
 		p, err := parseCommandLine(dir, "ls "+in, getenv, nil)
 		for i, a := range p.args {
 			p.args[i] = filepath.ToSlash(a)
-		}
-		for i, w := range want {
-			want[i] = filepath.ToSlash(w)
 		}
 		if err != nil || !slices.Equal(p.args[1:], want) {
 			t.Errorf("%s: %q %v, want %q", in, p.args[1:], err, want)
