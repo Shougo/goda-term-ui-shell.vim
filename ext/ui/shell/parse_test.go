@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -23,8 +24,11 @@ func TestSplitArgs(t *testing.T) {
 		`echo "\\"`:                {"echo", `\`},
 		`echo "\\\\"`:              {"echo", `\\`},
 		`echo foo\ bar`:            {"echo", "foo bar"},
+		// In double quotes, a backslash is one but before what it escapes.
+		`grep "\.go$\|\bx\d" "a\` + "`" + `"`:     {"grep", `\.go$\|\bx\d`, "a`"},
+		"echo \"a\\\nb\"":                         {"echo", "ab"},
 		`cmd "arg with \"quotes\"" 'single'\''s'`: {"cmd", `arg with "quotes"`, "single's"},
-		`echo "" ''`: {"echo", "", ""},
+		`echo "" ''`:                              {"echo", "", ""},
 		// A line continuation is no character, and no empty word.
 		"gh pr create \\\n  --base main \\\n  --title x": {"gh", "pr", "create", "--base", "main", "--title", "x"},
 		"echo ab\\\ncd": {"echo", "abcd"},
@@ -122,6 +126,18 @@ func TestParseCommandLine(t *testing.T) {
 			t.Errorf("%s: %q %v", in, p.args, err)
 		}
 	}
+	// "~" is the home directory alone or before "/", typed as it is.
+	env["TILDE"] = "~"
+	for in, want := range map[string][]string{
+		"ls ~ ~/x":            {"ls", tmp, tmp + "/x"},
+		"ls ~x ~~ $TILDE":     {"ls", "~x", "~~", "~"},
+		`ls "$TILDE"/x "~/x"`: {"ls", "~/x", "~/x"},
+	} {
+		p, err := parseCommandLine(tmp, in, getenv, nil)
+		if err != nil || !slices.Equal(p.args, want) {
+			t.Errorf("%s: %q %v, want %q", in, p.args, err, want)
+		}
+	}
 	// A directory with a character of a glob in its name.
 	dir := filepath.Join(tmp, "d[1]")
 	if err := os.Mkdir(dir, 0o755); err != nil {
@@ -132,6 +148,60 @@ func TestParseCommandLine(t *testing.T) {
 	}
 	if p, err := parseCommandLine(dir, "ls *.txt", getenv, nil); err != nil || !slices.Equal(p.args, []string{"ls", "c.txt"}) {
 		t.Errorf("in %s: %q %v", dir, p.args, err)
+	}
+}
+
+// The globs match the files that those of a shell do: "rm *" is not for
+// the hidden ones, nor "rm [!a]*" for those that start with "a".
+func TestGlobShell(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"a", "b", "-rf", ".hidden", "sub/c", "sub/.d", ".git/config"} {
+		f = filepath.Join(dir, f)
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	getenv := func(string) (string, bool) { return "", false }
+	for in, want := range map[string][]string{
+		"*":              {"-rf", "a", "b", "sub"},
+		"?":              {"a", "b"},
+		".h*":            {".hidden"},
+		"[.]h*":          {"[.]h*"},
+		"[!a]":           {"b"},
+		"[^a]":           {"b"},
+		"*/":             {"sub/"},
+		"./*":            {"./-rf", "./a", "./b", "./sub"},
+		"*/*":            {"sub/c"},
+		"sub/.*":         {"sub/.d"},
+		"a/*/":           {"a/*/"},
+		dir + "/*":       {dir + "/-rf", dir + "/a", dir + "/b", dir + "/sub"},
+		dir + "/*/":      {dir + "/sub/"},
+		"../*/[!a]":      {"b"},
+		"nothing[!a]*/":  {"nothing[!a]*/"},
+		".git/con[!a]*g": {".git/config"},
+	} {
+		p, err := parseCommandLine(dir, "ls "+in, getenv, nil)
+		for i, a := range p.args {
+			p.args[i] = filepath.ToSlash(a)
+		}
+		for i, w := range want {
+			want[i] = filepath.ToSlash(w)
+		}
+		if err != nil || !slices.Equal(p.args[1:], want) {
+			t.Errorf("%s: %q %v, want %q", in, p.args[1:], err, want)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(dir, `x\y1`), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := parseCommandLine(dir, `ls 'x\y'*`, getenv, nil); err != nil || !slices.Equal(p.args[1:], []string{`x\y1`}) {
+		t.Errorf("a backslash: %q %v", p.args, err)
 	}
 }
 

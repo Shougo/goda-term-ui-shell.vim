@@ -46,7 +46,12 @@ quote in a quoted word is written as 'don'\''t'.  Out of them, a
 character after a backslash is not expanded: "\$HOME" and "\~" are those
 characters ("~" in quotes too).  So is "*", "?" or "[" in quotes or after
 a backslash: "\*.txt" and '[x]' are no globs, and "[x]"* matches the
-files whose names start with "[x]".
+files whose names start with "[x]".  In double quotes, a backslash is a
+character too, but before a double quote, "$", "`", a backslash and the end
+of the line, and in "\n", "\r" and "\t" (a new line, a return and a tab).
+The globs match as those of a shell: not the names that start with "."
+(but ".*"), "[!a]" is any character but "a", and "*/" only directories.  A
+glob that matches nothing is itself.
 The value of an assignment is expanded as in a shell: its variables, and
 "~" at its start or after a ":" (PATH=~/bin:~/go/bin); not its globs, and
 it is one word ("A= cmd" runs cmd with A empty).

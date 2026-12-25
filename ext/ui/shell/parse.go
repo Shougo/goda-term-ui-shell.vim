@@ -669,7 +669,8 @@ func (t *tokenScanner) quoted(c rune) {
 
 // escaped reads c after a backslash: out of quotes, "\t" is a tab and a
 // new line is nothing; in double quotes, "\n", "\r" and "\t" are those
-// characters.
+// characters, and the backslash stays before a character that is not one of
+// a shell to escape there ("\d" of a regexp).
 func (t *tokenScanner) escaped(c rune) {
 	switch t.st {
 	case tokEscNormal:
@@ -692,8 +693,13 @@ func (t *tokenScanner) escaped(c rune) {
 			t.buf.WriteByte('\r')
 		case 't':
 			t.buf.WriteByte('\t')
-		default:
+		case '\n':
+			// A line continuation.
+		case '"', '\\', '$', '`':
 			t.literal(c)
+		default:
+			t.buf.WriteByte('\\')
+			t.buf.WriteRune(c)
 		}
 		t.st = tokDouble
 	}
@@ -995,7 +1001,7 @@ func expandArg(cwd string, t token, lookup func(string) (string, bool), subst su
 		words = words[:len(words)-1]
 	}
 	// An unquoted "~" only ("\~", "'~'" are one).
-	if len(words) > 0 && len(t.segments) > 0 && t.segments[0].quote == quoteNone &&
+	if len(words) > 0 && len(t.segments) > 0 && strings.HasPrefix(t.segments[0].text, "~") && t.segments[0].quote == quoteNone &&
 		!t.segments[0].subst && !t.segments[0].arith {
 		words[0].expandHome(lookup)
 	}
@@ -1021,16 +1027,18 @@ func (w *globWord) add(text string, glob bool) {
 	w.text.WriteString(text)
 	if glob {
 		w.glob = true
-		w.pattern.WriteString(text)
+		// ("[!a]" is "[^a]" for filepath.Glob.)
+		w.pattern.WriteString(strings.ReplaceAll(text, "[!", "[^"))
 	} else {
 		w.pattern.WriteString(escapeGlob(text))
 	}
 }
 
-// expandHome makes a "~" at the start of w the home directory.
+// expandHome makes a "~" at the start of w, alone or before a separator,
+// the home directory ("~name" is itself).
 func (w *globWord) expandHome(lookup func(string) (string, bool)) {
 	arg := w.text.String()
-	if !strings.HasPrefix(arg, "~") {
+	if !strings.HasPrefix(arg, "~") || len(arg) > 1 && !os.IsPathSeparator(arg[1]) {
 		return
 	}
 	home, ok := lookup("HOME")
@@ -1054,25 +1062,61 @@ func (w *globWord) expand(cwd string) []string {
 		return []string{arg}
 	}
 	pattern := w.pattern.String()
-	if !filepath.IsAbs(pattern) {
+	abs := filepath.IsAbs(pattern)
+	// "dir*/" matches directories only, and "./*" keeps its "./" (a file
+	// "-x" is no option then).
+	onlyDirs := os.IsPathSeparator(pattern[len(pattern)-1])
+	dot := ""
+	if len(arg) > 2 && arg[0] == '.' && os.IsPathSeparator(arg[1]) {
+		dot = arg[:2]
+	}
+	if abs {
+		pattern = filepath.Clean(pattern)
+	} else {
 		pattern = filepath.Join(escapeGlob(cwd), pattern)
 	}
-	matches, err := filepath.Glob(pattern)
-	if err != nil || len(matches) == 0 {
+	files, err := filepath.Glob(pattern)
+	if err != nil {
 		return []string{arg}
 	}
-	for i, m := range matches {
-		if rel, err := filepath.Rel(cwd, m); err == nil && !filepath.IsAbs(arg) {
-			matches[i] = rel
+	var matches []string
+	for _, m := range files {
+		if hiddenMatch(pattern, m) || onlyDirs && !isDir(m) {
+			continue
 		}
+		if rel, err := filepath.Rel(cwd, m); err == nil && !abs {
+			m = dot + rel
+		}
+		if onlyDirs {
+			m += string(filepath.Separator)
+		}
+		matches = append(matches, m)
+	}
+	if len(matches) == 0 {
+		return []string{arg}
 	}
 	return matches
 }
 
+// hiddenMatch is whether a name of the path m, which pattern matches,
+// starts with a "." that the pattern does not have: the globs of a shell do
+// not match it ("rm *" is not for ".git").
+func hiddenMatch(pattern, m string) bool {
+	sep := string(filepath.Separator)
+	ps, ms := strings.Split(pattern, sep), strings.Split(m, sep)
+	for i := range min(len(ps), len(ms)) {
+		if strings.HasPrefix(ms[i], ".") && !strings.HasPrefix(ps[i], ".") {
+			return true
+		}
+	}
+	return false
+}
+
 // escapeGlob is s as a glob that matches it: "*", "?" and "[" as classes
-// of themselves ("[*]"), as a backslash cannot escape them on Windows.
+// of themselves ("[*]"), as a backslash cannot escape them on Windows (there,
+// it is a separator; elsewhere, it escapes itself).
 func escapeGlob(s string) string {
-	if !strings.ContainsAny(s, "*?[") {
+	if !strings.ContainsAny(s, `*?[\`) {
 		return s
 	}
 	var b strings.Builder
@@ -1082,6 +1126,11 @@ func escapeGlob(s string) string {
 			b.WriteByte('[')
 			b.WriteRune(r)
 			b.WriteByte(']')
+		case '\\':
+			if filepath.Separator != '\\' {
+				b.WriteByte('\\')
+			}
+			b.WriteByte('\\')
 		default:
 			b.WriteRune(r)
 		}
