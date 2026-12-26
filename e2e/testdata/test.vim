@@ -456,6 +456,17 @@ function! s:shell() abort
     call s:check('not ended', [line('.'), col('.')], [line('$'), len('name: ')])
     call goda_term#ui#do_action('terminate')
     call s:wait('getline("$") ==# "% "')
+    " The cursor moved up while a command writes: it stays there, until the
+    " next prompt.
+    call goda_term#ui#do_action('send', #{str: 'echo up1; sleep 1; echo up2; sleep 30'})
+    call s:wait('getline(line("$") - 1) ==# "up1"')
+    let lnum = line('$') - 1
+    call cursor(lnum, 2)
+    call s:wait('getline(line("$") - 1) ==# "up2"')
+    call s:check('moved up', getcurpos()[1 : 2], [lnum, 2])
+    call goda_term#ui#do_action('terminate')
+    call s:wait('getline("$") ==# "% "')
+    call s:check('at the next prompt', line('.'), line('$'))
     " A builtin after the output: no empty line between them.
     call goda_term#ui#do_action('send', #{str: 'echo out; command -v cd'})
     call s:wait('getline("$") ==# "% " && index(getline(1, "$"), "out") >= 0')

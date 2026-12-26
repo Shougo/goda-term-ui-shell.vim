@@ -376,7 +376,9 @@ floatingBorder		(string | list)
 		The border of a floating window (Neovim).
 
 flushIntervalMs		(number)
-		How often the output is written.
+		How often the output is written.  The cursor follows it when it
+		is on the last line: moved up to read the output, it stays
+		there until the next command or prompt.
 		Default: 100
 
 noSaveHistoryCommands	(string[])

@@ -180,6 +180,13 @@ function! s:redraw_user_prompt(bufnr) abort
   redraw
 endfunction
 
+" The cursor is on the last line of {bufnr}: it follows the output. Moved up
+" (to read it), it stays there until the next prompt.
+function! s:on_last_line(bufnr) abort
+  let winid = get(win_findbuf(a:bufnr), 0, -1)
+  return winid >= 0 && line('.', winid) >= getbufinfo(a:bufnr)[0].linecount
+endfunction
+
 function! goda_term#ui#shell#_move_cursor_last(bufnr) abort
   let winid = get(win_findbuf(a:bufnr), 0, -1)
   " Not shown: the cursor of another buffer (maybe in Insert mode) is not
@@ -271,6 +278,7 @@ function! goda_term#ui#shell#_flush(bufnr, lnum, lines, highlights, ended = v:fa
     return
   endif
   let end = a:lnum + len(a:lines) - 1
+  let follow = s:on_last_line(a:bufnr)
   if has('nvim')
     call nvim_buf_clear_namespace(a:bufnr, s:namespace, a:lnum - 1, end)
   elseif !empty(prop_type_list(#{bufnr: a:bufnr}))
@@ -298,7 +306,9 @@ function! goda_term#ui#shell#_flush(bufnr, lnum, lines, highlights, ended = v:fa
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt', getbufoneline(a:bufnr, '$'))
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', 0)
   call setbufvar(a:bufnr, '&modified', 0)
-  call goda_term#ui#shell#_move_cursor_last(a:bufnr)
+  if follow
+    call goda_term#ui#shell#_move_cursor_last(a:bufnr)
+  endif
   redraw
 endfunction
 
@@ -310,6 +320,9 @@ endfunction
 " there (a list of commands that write nothing leaves no empty lines).
 " Returns that line.
 function! goda_term#ui#shell#_running(bufnr) abort
+  " (The first command of a command line: from any line.)
+  let follow = getbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', 0) > 0
+        \ || s:on_last_line(a:bufnr)
   if !s:last_empty(a:bufnr)
         \ || getbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', 0) > 0
     call appendbufline(a:bufnr, '$', '')
@@ -318,7 +331,9 @@ function! goda_term#ui#shell#_running(bufnr) abort
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', 0)
   call setbufvar(a:bufnr, '&modified', 0)
   call s:set_status(a:bufnr, #{state: 'working', app: 'goda-term-ui-shell'}, v:false)
-  call goda_term#ui#shell#_move_cursor_last(a:bufnr)
+  if follow
+    call goda_term#ui#shell#_move_cursor_last(a:bufnr)
+  endif
   redraw
   return getbufinfo(a:bufnr)[0].linecount
 endfunction
@@ -379,6 +394,7 @@ endfunction
 " it. On the last line when it is empty (the line of the output of a command
 " that wrote nothing on it), as a terminal writes.
 function! goda_term#ui#shell#_message(bufnr, msg) abort
+  let follow = s:on_last_line(a:bufnr)
   if s:last_empty(a:bufnr)
     call setbufline(a:bufnr, '$', a:msg)
   else
@@ -386,7 +402,9 @@ function! goda_term#ui#shell#_message(bufnr, msg) abort
   endif
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt', a:msg)
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', 0)
-  call goda_term#ui#shell#_move_cursor_last(a:bufnr)
+  if follow
+    call goda_term#ui#shell#_move_cursor_last(a:bufnr)
+  endif
 endfunction
 
 " The output {lines} of a builtin: from the empty last line that a command
