@@ -865,7 +865,7 @@ func (o *outputWriter) flush(ctx context.Context) {
 			}
 		}
 	}
-	if _, err := o.h.Call(ctx, "goda_term#ui#shell#_flush", o.bufnr, o.promptLine+1+first, texts, hls); err != nil {
+	if _, err := o.h.Call(ctx, "goda_term#ui#shell#_flush", o.bufnr, o.promptLine+1+first, texts, hls, !o.r.partial); err != nil {
 		log.Printf("goda-term: %v", err)
 		return
 	}

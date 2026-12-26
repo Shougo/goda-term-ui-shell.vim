@@ -263,8 +263,10 @@ function! goda_term#ui#shell#_continue(bufnr) abort
 endfunction
 
 " The output lines from {lnum} (replaced), with their highlights: [line
-" (from 0), col, length, group, name, priority].
-function! goda_term#ui#shell#_flush(bufnr, lnum, lines, highlights) abort
+" (from 0), col, length, group, name, priority]. With {ended}, the last one
+" ended ("\n"): the cursor goes to an empty line after it, as in a terminal
+" (at the end of a long line, the window would scroll to the side).
+function! goda_term#ui#shell#_flush(bufnr, lnum, lines, highlights, ended = v:false) abort
   if !bufexists(a:bufnr)
     return
   endif
@@ -289,6 +291,9 @@ function! goda_term#ui#shell#_flush(bufnr, lnum, lines, highlights) abort
       echomsg printf('goda-term: highlight "%s" does not exist', group)
       echohl None
     endfor
+  endif
+  if a:ended && getbufinfo(a:bufnr)[0].linecount <= end
+    call appendbufline(a:bufnr, '$', '')
   endif
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt', getbufoneline(a:bufnr, '$'))
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', 0)
@@ -384,8 +389,14 @@ function! goda_term#ui#shell#_message(bufnr, msg) abort
   call goda_term#ui#shell#_move_cursor_last(a:bufnr)
 endfunction
 
+" The output {lines} of a builtin: from the empty last line that a command
+" before it in a list left, as _running().
 function! goda_term#ui#shell#_append(bufnr, lines) abort
-  call appendbufline(a:bufnr, '$', a:lines)
+  if s:last_empty(a:bufnr) && getbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', 0) <= 0
+    call setbufline(a:bufnr, '$', a:lines)
+  else
+    call appendbufline(a:bufnr, '$', a:lines)
+  endif
 endfunction
 
 " The directory {dir} is that of the shell of {bufnr}: of its tab pages (it

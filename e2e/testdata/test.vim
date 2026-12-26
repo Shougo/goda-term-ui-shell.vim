@@ -441,6 +441,26 @@ function! s:shell() abort
     call s:check('after running', getline(line('$') - 3, '$'),
           \ ['% sleep 30', 'goda-term: exit -1', '| user', '% '])
 
+    " A line longer than the window: the cursor is after it as in a
+    " terminal, and the window does not scroll to the side.
+    let long = repeat('x', &columns * 2)
+    call goda_term#ui#do_action('send', #{str: "sh -c 'echo " . long . "; sleep 30'"})
+    call s:wait('getline(line("$") - 1) ==# "' . long . '"')
+    call s:check('after a long line', [getline('$'), line('.'), winsaveview().leftcol],
+          \ ['', line('$'), 0])
+    call goda_term#ui#do_action('terminate')
+    call s:wait('getline("$") ==# "% "')
+    " Not ended (what asks something): at its end.
+    call goda_term#ui#do_action('send', #{str: "sh -c 'printf \"a\\nname: \"; sleep 30'"})
+    call s:wait('getline("$") ==# "name: "')
+    call s:check('not ended', [line('.'), col('.')], [line('$'), len('name: ')])
+    call goda_term#ui#do_action('terminate')
+    call s:wait('getline("$") ==# "% "')
+    " A builtin after the output: no empty line between them.
+    call goda_term#ui#do_action('send', #{str: 'echo out; command -v cd'})
+    call s:wait('getline("$") ==# "% " && index(getline(1, "$"), "out") >= 0')
+    call s:check('builtin after output', getline(line('$') - 3, '$'), ['out', 'cd', '| user', '% '])
+
     " The builtins with and time.
     call goda_term#ui#do_action('send', #{str: 'with echo'})
     call s:check('with', getline('$'), '% echo ')
