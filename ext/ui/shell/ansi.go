@@ -2,6 +2,7 @@ package shell
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -48,17 +49,28 @@ type style struct {
 
 var plain = style{fg: -1, bg: -1, image: -1}
 
-// renderer makes the lines of the output given in chunks.
+// renderer makes the lines of the output given in chunks: the same lines
+// however the output is cut in chunks. Each byte is rendered once (but a few
+// at the end of a chunk): a line of megabytes, or a progress bar that
+// overwrites its line for hours, comes in thousands of chunks.
 type renderer struct {
-	st    style
+	st style
+	// lines are the last lines, from the line base: those before it were
+	// taken, and cannot change (see keepLines).
 	lines []outLine
-	// pending is the line not ended yet, shown meanwhile as the last line
-	// (partial), with the style before it (pendingSt).
-	pending   string
-	partial   bool
-	pendingSt style
-	// dirty is the first line changed since the last take.
-	dirty int
+	base  int
+	// cur is the line not ended yet (open: there is one), and rest what
+	// cannot be rendered before what comes after it is known (split).
+	cur  lineRender
+	open bool
+	rest string
+	// partial: the line not ended is shown, as the last line, in place of
+	// under (the line that it overwrites and those after it, if any).
+	partial bool
+	under   []outLine
+	// dirty is the first line changed since the last take, and size the
+	// bytes written since then.
+	dirty, size int
 	// anchors are the lines of the images (by their n).
 	anchors map[int]int
 	// virtual is the image (n) of the placeholders of the image id that
@@ -78,87 +90,163 @@ func newRenderer() *renderer {
 	return &renderer{st: plain, anchors: map[int]int{}, virtuals: map[[3]int]int{}}
 }
 
+// keepLines is how many of the lines taken are kept, at least: a line can
+// overwrite one above it (CSI A, in a terminal of termRows lines), and no
+// more are kept of an output without end.
+const keepLines = 1000
+
 func (r *renderer) touch(i int) {
 	if i < r.dirty {
 		r.dirty = i
 	}
 }
 
+// end is the number of the lines: the index of the next one.
+func (r *renderer) end() int { return r.base + len(r.lines) }
+
 // write adds the chunk data.
 func (r *renderer) write(data string) {
-	if r.partial {
-		r.lines = r.lines[:len(r.lines)-1]
-		r.touch(len(r.lines))
-		r.st = r.pendingSt
-		r.partial = false
+	if data == "" {
+		return
 	}
-	data = r.pending + data
-	parts := strings.Split(data, "\n")
-	r.pending = parts[len(parts)-1]
-	for _, raw := range parts[:len(parts)-1] {
-		r.add(raw)
-	}
-	if r.pending != "" {
-		r.pendingSt = r.st
-		r.add(r.pending)
-		r.partial = true
+	r.size += len(data)
+	r.hide()
+	for {
+		line, rest, ended := strings.Cut(data, "\n")
+		if !r.open && (ended || line != "") {
+			r.cur.start(r)
+			r.open = true
+		}
+		if !ended {
+			r.render(line, false)
+			return
+		}
+		r.render(line, true)
+		r.add(r.cur.line(), r.cur.up)
+		r.open = false
+		data = rest
 	}
 }
 
-// add renders one line.
-func (r *renderer) add(raw string) {
-	l, up := r.render(strings.TrimRight(raw, "\r"))
+// show shows the line not ended, as it is now, until the next write.
+func (r *renderer) show() {
+	if r.partial || !r.open {
+		return
+	}
+	l := r.cur
+	if r.rest != "" && r.rest[0] != '\x1b' {
+		// (In copies: what is added to them is not in the line.)
+		l.text = slices.Clone(l.text)
+		l.spans = slices.Clone(l.spans)
+		l.images = slices.Clone(l.images)
+		l.addText(r.rest)
+	}
+	r.under = r.add(l.line(), l.up)
+	r.partial = true
+}
+
+// hide takes the line not ended back (show).
+func (r *renderer) hide() {
+	if !r.partial {
+		return
+	}
+	r.lines = append(r.lines[:len(r.lines)-1], r.under...)
+	r.touch(r.end() - len(r.under))
+	r.partial, r.under = false, nil
+}
+
+// add adds the line l, up lines up (CSI A). It returns the lines that it is
+// in place of: the one it overwrites, and those after it.
+func (r *renderer) add(l outLine, up int) (under []outLine) {
 	n := len(r.lines)
 	i := n
 	switch {
 	case up > 0 && n > 0:
 		i = max(n-up, 0)
-		r.lines = r.lines[:i+1]
-		r.lines[i] = l
 	case n > 0 && len(l.images) == 0 && isProgressOverwriteLine(r.lines[n-1].text, l.text):
 		i = n - 1
-		r.lines[i] = l
-	default:
-		r.lines = append(r.lines, l)
 	}
-	r.touch(i)
+	if i < n {
+		under = slices.Clone(r.lines[i:])
+	}
+	r.lines = append(r.lines[:i], l)
+	r.touch(r.base + i)
 	for _, img := range l.images {
-		r.anchors[img.n] = i
+		r.anchors[img.n] = r.base + i
 	}
+	return under
+}
+
+// The output written in the buffer at once, at most (but what one chunk
+// has more): a few milliseconds of the editor.
+const (
+	maxLines = 2000
+	maxBytes = 128 * 1024
+)
+
+// full: there is enough output for a take. (A long line not ended is taken
+// again each time: the longer it is, the less often.)
+func (r *renderer) full() bool {
+	return r.end()-r.dirty >= maxLines || r.size >= max(maxBytes, len(r.cur.text))
 }
 
 // complete is the number of the lines ended (the last one may not be).
 func (r *renderer) complete() int {
 	if r.partial {
-		return len(r.lines) - 1
+		return r.end() - 1
 	}
-	return len(r.lines)
+	return r.end()
 }
 
-// take is the lines changed since the last take: from the index first.
+// take is the lines changed since the last take, that not ended too: from
+// the index first.
 func (r *renderer) take() (first int, lines []outLine) {
+	r.show()
 	first = r.dirty
-	if first < len(r.lines) {
-		lines = r.lines[first:]
+	if first < r.end() {
+		lines = r.lines[first-r.base:]
 	}
-	r.dirty = len(r.lines)
+	r.dirty, r.size = r.end(), 0
+	if drop := len(r.lines) - keepLines; drop > keepLines {
+		// (A copy: the others are let go.)
+		r.lines = slices.Clone(r.lines[drop:])
+		r.base += drop
+	}
 	return first, lines
 }
 
-// render is the line of raw, and how many lines up it overwrites (CSI A).
-func (r *renderer) render(raw string) (outLine, int) {
-	l := lineRender{r: r, index: len(r.lines)}
+// render renders data, the next part of the line (the last one: ended).
+func (r *renderer) render(data string, ended bool) {
+	if r.rest != "" {
+		if !ended && controlString(r.rest) && strings.IndexByte(data, '\a') < 0 &&
+			strings.IndexByte(data, '\x1b') < 0 && r.rest[len(r.rest)-1] != '\x1b' {
+			// In it, not at its end. (A long one, of an image in sixels, is
+			// dropped anyway: only its start is kept.)
+			if len(r.rest) < maxControl {
+				r.rest += data
+			}
+			return
+		}
+		data, r.rest = r.rest+data, ""
+	}
+	l := &r.cur
 	start := 0
-	for i := 0; i < len(raw); {
-		c := raw[i]
+	for i := 0; i < len(data); {
+		c := data[i]
 		if c >= 0x20 && c != 0x7f || c == '\t' {
 			i++
 			continue
 		}
-		l.addText(raw[start:i])
+		l.addText(data[start:i])
+		l.run = -1
 		switch c {
 		case '\x1b':
-			i = r.escape(raw, i, &l)
+			n, complete := r.escape(data, i, l)
+			if !complete && !ended {
+				r.rest = data[i:]
+				return
+			}
+			i = n
 		case '\r':
 			l.home = true
 			i++
@@ -170,8 +258,47 @@ func (r *renderer) render(raw string) (outLine, int) {
 		}
 		start = i
 	}
-	l.addText(raw[start:])
-	return outLine{l.text.String(), l.spans, l.images}, l.up
+	text := data[start:]
+	if !ended {
+		n := r.split(text)
+		text, r.rest = text[:n], text[n:]
+	}
+	l.addText(text)
+}
+
+// maxControl is more than the length of the control strings that are looked
+// at (the markers of kitty).
+const maxControl = 4096
+
+// controlString: s starts an OSC, a DCS, ... (escape).
+func controlString(s string) bool {
+	return len(s) > 1 && s[0] == '\x1b' && strings.IndexByte("]P_^", s[1]) >= 0
+}
+
+// split is how much of text, at the end of a chunk, can be rendered: not a
+// character cut in two, nor, where the images of the placeholders are
+// shown, the last one, whose diacritics may come.
+func (r *renderer) split(text string) int {
+	n := len(text)
+	for k := 1; k < utf8.UTFMax && k <= n; k++ {
+		if c := text[n-k]; utf8.RuneStart(c) {
+			if !utf8.FullRuneInString(text[n-k:]) {
+				n -= k
+			}
+			break
+		}
+	}
+	if r.virtual == nil {
+		return n
+	}
+	for n > 0 {
+		c, size := utf8.DecodeLastRuneInString(text[:n])
+		n -= size
+		if _, ok := kitty.Diacritic(c); !ok {
+			break
+		}
+	}
+	return n
 }
 
 // lineRender is the rendering of a line: its text and spans so far.
@@ -179,9 +306,12 @@ type lineRender struct {
 	r *renderer
 	// index: the line it is when it is added (with no CSI A).
 	index  int
-	text   strings.Builder
+	text   []byte
 	spans  []span
 	images []imageAt
+	// run is the number of the last spans, of the text that what comes
+	// next goes on with (in the next chunk), -1: none.
+	run int
 	// up: the lines up it overwrites (CSI A).
 	up int
 	// home: the cursor is back at the start of the line (\r, CSI G), and
@@ -191,6 +321,13 @@ type lineRender struct {
 	tile tile
 }
 
+// start starts a new line of r (in the memory of the text of the last one).
+func (l *lineRender) start(r *renderer) {
+	*l = lineRender{r: r, index: r.end(), text: l.text[:0], run: -1}
+}
+
+func (l *lineRender) line() outLine { return outLine{string(l.text), l.spans, l.images} }
+
 // tile is the part of an image of a placeholder cell: its image (low 24
 // bits, high 8 bits), row and column (ok: it is one).
 type tile struct {
@@ -199,7 +336,7 @@ type tile struct {
 }
 
 func (l *lineRender) reset() {
-	l.text.Reset()
+	l.text = l.text[:0]
 	l.spans = nil
 	l.images = nil
 	l.home = false
@@ -218,7 +355,7 @@ func (l *lineRender) placeholders(s string, col int) string {
 	for i := 0; i < len(s); {
 		c, size := utf8.DecodeRuneInString(s[i:])
 		if c != kitty.PlaceholderRune {
-			b.WriteRune(c)
+			b.WriteString(s[i : i+size])
 			i += size
 			l.tile.ok = false
 			continue
@@ -292,7 +429,7 @@ func (l *lineRender) image(n int) {
 	if l.home {
 		l.reset()
 	}
-	col := l.text.Len() + 1
+	col := len(l.text) + 1
 	if at := l.r.placedAt(n); at != "" {
 		for k, img := range l.images {
 			if img.col == col && l.r.placedAt(img.n) == at {
@@ -320,13 +457,21 @@ func (l *lineRender) addText(s string) {
 	if l.home {
 		l.reset()
 	}
-	col := l.text.Len() + 1
+	col := len(l.text) + 1
 	if strings.ContainsRune(s, kitty.PlaceholderRune) {
 		s = l.placeholders(s, col)
 	} else {
 		l.tile.ok = false
 	}
-	l.text.WriteString(s)
+	l.text = append(l.text, s...)
+	if l.run >= 0 {
+		// The same text, in another chunk.
+		for k := len(l.spans) - l.run; k < len(l.spans); k++ {
+			l.spans[k].length += len(s)
+		}
+		return
+	}
+	n := len(l.spans)
 	add := func(attr string, color int) {
 		l.spans = append(l.spans, span{col, len(s), attr, color})
 	}
@@ -346,6 +491,7 @@ func (l *lineRender) addText(s string) {
 	if st.underline {
 		add("underline", 0)
 	}
+	l.run = len(l.spans) - n
 }
 
 // csi does the CSI of the final byte with params that moves the cursor or
@@ -381,7 +527,7 @@ func (l *lineRender) csi(final byte, params []int) {
 		if l.home {
 			l.reset()
 		}
-		l.text.WriteString(strings.Repeat(" ", n))
+		l.text = append(l.text, strings.Repeat(" ", n)...)
 	}
 }
 
@@ -395,15 +541,13 @@ func (l *lineRender) backspace() {
 	if l.home {
 		return
 	}
-	s := l.text.String()
-	if _, size := utf8.DecodeLastRuneInString(s); size > 0 {
-		s = s[:len(s)-size]
-		l.text.Reset()
-		l.text.WriteString(s)
-		l.spans = clip(l.spans, len(s))
+	if _, size := utf8.DecodeLastRune(l.text); size > 0 {
+		n := len(l.text) - size
+		l.text = l.text[:n]
+		l.spans = clip(l.spans, n)
 		// An image after the character is where the cursor is now.
 		for k := range l.images {
-			l.images[k].col = min(l.images[k].col, len(s)+1)
+			l.images[k].col = min(l.images[k].col, n+1)
 		}
 	}
 }
@@ -422,10 +566,11 @@ func clip(spans []span, n int) []span {
 }
 
 // escape handles the escape sequence at raw[i] (ESC), and returns the
-// index after it; l gets the CSI other than SGR, and the images.
-func (r *renderer) escape(raw string, i int, l *lineRender) int {
+// index after it; l gets the CSI other than SGR, and the images. Not
+// complete: raw ends before it does.
+func (r *renderer) escape(raw string, i int, l *lineRender) (next int, complete bool) {
 	if i+1 >= len(raw) {
-		return len(raw)
+		return len(raw), false
 	}
 	switch raw[i+1] {
 	case '[':
@@ -434,7 +579,7 @@ func (r *renderer) escape(raw string, i int, l *lineRender) int {
 			j++
 		}
 		if j >= len(raw) {
-			return len(raw)
+			return len(raw), false
 		}
 		body := raw[i+2 : j]
 		private := strings.ContainsAny(body, "?<=>")
@@ -444,25 +589,25 @@ func (r *renderer) escape(raw string, i int, l *lineRender) int {
 		} else if !private {
 			l.csi(raw[j], params)
 		}
-		return j + 1
+		return j + 1, true
 	case ']', 'P', '_', '^':
 		// OSC, DCS, ...: up to BEL or ST.
 		for j := i + 2; j < len(raw); j++ {
 			if raw[j] == '\a' {
-				return j + 1
+				return j + 1, true
 			}
 			if raw[j] == '\x1b' && j+1 < len(raw) && raw[j+1] == '\\' {
 				if n, ok := kitty.ParseMarker(raw[i+2 : j]); ok && raw[i+1] == '_' {
 					l.image(n)
 				}
-				return j + 2
+				return j + 2, true
 			}
 		}
-		return len(raw)
+		return len(raw), false
 	case '(', ')', '*', '+':
-		return min(i+3, len(raw))
+		return min(i+3, len(raw)), i+3 <= len(raw)
 	}
-	return i + 2
+	return i + 2, true
 }
 
 // parseParams is the params of a CSI. The sub-params of an extended color

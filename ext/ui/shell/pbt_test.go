@@ -398,6 +398,72 @@ func TestPBTRender(t *testing.T) {
 	}, pbt.Checks(1000))
 }
 
+// The lines are the same however the output is cut in chunks, in the middle
+// of a character or of an escape sequence too, and whenever they are taken;
+// those taken, written in a buffer from their index, are the lines.
+func TestPBTRenderChunks(t *testing.T) {
+	pbt.Check(t, func(t *pbt.T) {
+		token := pbt.Frequency(
+			pbt.W(6, outputToken()),
+			pbt.W(3, pbt.SampledFrom([]string{"\n", "\r\n", "\r", "\x1b[2A", "\x1b]0;title\x07", "\x1b]8;;x\x1b\\",
+				"\x1bP0q~~\x1b\\", kitty.Marker(3), "Downloading 10/100\n", "Downloading 20/100\n", "日本", "\b"})),
+		)
+		out := strings.Join(pbt.SliceOfN(token, 0, 30).Draw(t, "output"), "")
+		images := pbt.Bool().Draw(t, "images")
+		render := func() *renderer {
+			r := newRenderer()
+			if images {
+				r.virtual = func(id uint32) (int, bool) { return int(id) + 10, true }
+			}
+			return r
+		}
+		want := render()
+		want.write(out)
+		want.show()
+		r := render()
+		var buffer []outLine
+		take := func() {
+			first, lines := r.take()
+			if first > len(buffer) {
+				t.Fatalf("%q: taken from %d, after %d lines", out, first, len(buffer))
+			}
+			for i, l := range lines {
+				l.spans, l.images = slices.Clone(l.spans), slices.Clone(l.images)
+				if first+i < len(buffer) {
+					buffer[first+i] = l
+				} else {
+					buffer = append(buffer, l)
+				}
+			}
+		}
+		for rest := out; rest != ""; {
+			n := pbt.IntRange(1, min(len(rest), 12)).Draw(t, "chunk")
+			r.write(rest[:n])
+			rest = rest[n:]
+			if pbt.Bool().Draw(t, "take") {
+				take()
+			}
+		}
+		take()
+		same := func(name string, got []outLine) {
+			if len(got) != len(want.lines) {
+				t.Fatalf("%q: %s: %d lines, want %d", out, name, len(got), len(want.lines))
+			}
+			for i, w := range want.lines {
+				if g := got[i]; g.text != w.text || !slices.Equal(g.spans, w.spans) || !slices.Equal(g.images, w.images) {
+					t.Fatalf("%q: %s: line %d: %+v, want %+v", out, name, i, g, w)
+				}
+			}
+		}
+		same("rendered", r.lines)
+		// (The buffer keeps the lines under one that went up, as before.)
+		if len(buffer) < len(want.lines) {
+			t.Fatalf("%q: %d lines taken, want %d", out, len(buffer), len(want.lines))
+		}
+		same("taken", buffer[:len(want.lines)])
+	}, pbt.Checks(3000))
+}
+
 // pbtEnv is a hlEnv with an alias and builtins, in a directory without
 // files.
 func pbtEnv(dir string) hlEnv {

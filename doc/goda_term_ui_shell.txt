@@ -376,7 +376,10 @@ floatingBorder		(string | list)
 		The border of a floating window (Neovim).
 
 flushIntervalMs		(number)
-		How often the output is written.  The cursor follows it when it
+		How often the output is written.  A large output is written
+		sooner, in parts, and the command waits while the editor is
+		busy with it (at most half of the time), so that the editor
+		can be used meanwhile.  The cursor follows it when it
 		is on the last line: moved up to read the output, it stays
 		there until the next command or prompt.
 		Default: 100
@@ -385,8 +388,8 @@ noSaveHistoryCommands	(string[])
 		Commands not written in the history.
 
 passwordPattern		(string)
-		When the output matches it (a Go regexp), a password is asked
-		(|inputsecret()|).
+		When the end of the output (its last 512 bytes) matches it (a
+		Go regexp), a password is asked (|inputsecret()|).
 
 prompt			(string)
 		Default: "%"

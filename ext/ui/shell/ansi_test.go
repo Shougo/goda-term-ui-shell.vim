@@ -10,6 +10,7 @@ import (
 )
 
 func lines(r *renderer) []string {
+	r.show()
 	var out []string
 	for _, l := range r.lines {
 		out = append(out, l.text)
@@ -208,6 +209,48 @@ func TestIsProgressOverwriteLine(t *testing.T) {
 	}
 }
 
+// An output without end: the last lines only are kept, and their indexes go
+// on.
+func TestRendererKeep(t *testing.T) {
+	r := newRenderer()
+	total := 0
+	for i := range 20 {
+		r.write(strings.Repeat("line\n", maxLines))
+		if !r.full() {
+			t.Fatal("not full")
+		}
+		first, ls := r.take()
+		if first != total || len(ls) != maxLines || r.full() {
+			t.Fatalf("take %d: %d lines from %d", i, len(ls), first)
+		}
+		total += maxLines
+		if len(r.lines) > 2*keepLines || r.complete() != total {
+			t.Fatalf("%d lines kept, %d complete of %d", len(r.lines), r.complete(), total)
+		}
+	}
+	r.write("\x1b[3Aup" + kitty.Marker(0) + "\n")
+	if first, ls := r.take(); first != total-3 || len(ls) != 1 || ls[0].text != "up" || r.anchors[0] != first ||
+		imageColumn(r, first, 0) != 3 || imageColumn(r, 0, 0) != 0 {
+		t.Errorf("up: %d %+v %v", first, ls, r.anchors)
+	}
+}
+
+// A long line not ended: taken again less often as it grows.
+func TestRendererLongLine(t *testing.T) {
+	r := newRenderer()
+	takes := 0
+	for range 2000 {
+		r.write(strings.Repeat("x", 4096))
+		if r.full() {
+			r.take()
+			takes++
+		}
+	}
+	if _, ls := r.take(); len(ls) != 1 || len(ls[0].text) != 2000*4096 || takes > 10 {
+		t.Errorf("%d lines, %d takes", len(ls), takes)
+	}
+}
+
 // BenchmarkRenderer is the output of a command of 10000 lines with colors
 // and numbers, read by chunks.
 func BenchmarkRenderer(b *testing.B) {
@@ -225,5 +268,25 @@ func BenchmarkRenderer(b *testing.B) {
 			r.take()
 			d = d[n:]
 		}
+	}
+}
+
+// BenchmarkRendererProgress is a progress bar that overwrites its line, with
+// no new line.
+func BenchmarkRendererProgress(b *testing.B) {
+	var sb strings.Builder
+	for i := range 10000 {
+		fmt.Fprintf(&sb, "\rDownloading %d/10000 [%50s] %d%%", i, "", i/100)
+	}
+	out := sb.String()
+	b.ReportAllocs()
+	for b.Loop() {
+		r := newRenderer()
+		for d := out; d != ""; {
+			n := min(len(d), 4096)
+			r.write(d[:n])
+			d = d[n:]
+		}
+		r.take()
 	}
 }

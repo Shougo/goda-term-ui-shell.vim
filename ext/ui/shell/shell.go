@@ -742,21 +742,34 @@ func (t *instance) output(h sdk.Host, p Params, in *interp, j *pty.Pty, bufnr, p
 		o.password = nil
 	}
 	chunks := readChunks(j)
-	interval := time.Duration(max(p.FlushIntervalMs, 1)) * time.Millisecond
-	tick := time.NewTicker(interval)
-	defer tick.Stop()
+	pace := pace{interval: time.Duration(max(p.FlushIntervalMs, 1)) * time.Millisecond}
+	// due: the output is written in the buffer then (stopped: there is none).
+	due := time.NewTimer(0)
+	due.Stop()
 loop:
 	for {
+		in := chunks
+		if o.r.full() {
+			// The command waits, as for a terminal that is slow.
+			in = nil
+		}
 		select {
-		case c, ok := <-chunks:
+		case c, ok := <-in:
 			if !ok {
 				break loop
 			}
+			waiting := o.r.size > 0
 			o.write(ctx, c)
-		case <-tick.C:
+			if full := o.r.full(); full || !waiting {
+				due.Reset(pace.wait(time.Now(), full))
+			}
+		case <-due.C:
+			start := time.Now()
 			o.flush(ctx)
+			pace.flushed(start, time.Now())
 		}
 	}
+	due.Stop()
 	if o.kitty != nil {
 		o.r.write(string(o.kitty.Flush()))
 	}
@@ -766,6 +779,29 @@ loop:
 	}
 	o.end(ctx)
 }
+
+// pace is when the output is written in the buffer: each interval, and
+// sooner when there is much of it, but the editor has at least as much time
+// for the user as it takes for the output.
+type pace struct {
+	interval time.Duration
+	// last is when it was written last, took how long that took.
+	last time.Time
+	took time.Duration
+}
+
+// firstWait is how long the first output waits for more, at most.
+const firstWait = 10 * time.Millisecond
+
+// wait is how long the output waits at now (full: it is much).
+func (p *pace) wait(now time.Time, full bool) time.Duration {
+	if full {
+		return max(p.last.Add(p.took).Sub(now), 0)
+	}
+	return max(p.last.Add(max(p.interval, p.took)).Sub(now), min(firstWait, p.interval))
+}
+
+func (p *pace) flushed(start, end time.Time) { p.last, p.took = end, end.Sub(start) }
 
 // readChunks is what j writes, until it ends.
 func readChunks(j *pty.Pty) <-chan string {
@@ -838,7 +874,7 @@ func (o *outputWriter) write(ctx context.Context, c string) {
 			log.Printf("goda-term: %v", err)
 		}
 	}
-	if o.password != nil && o.password.MatchString(c) {
+	if o.password != nil && o.password.MatchString(lastPart(c)) {
 		o.flush(ctx)
 		_ = o.h.Cmd(ctx, "normal! zz")
 		v, err := o.h.Call(ctx, "inputsecret", "Password: ")
@@ -847,6 +883,25 @@ func (o *outputWriter) write(ctx context.Context, c string) {
 			_, _ = o.j.Write([]byte(s + "\n"))
 		}
 	}
+}
+
+// maxPrompt is how much of the end of the output the prompt of a password is
+// looked for in.
+const maxPrompt = 512
+
+// lastPart is the last lines of the output c, of maxPrompt bytes at most (or
+// the end of the last one): a command that asks something waits after it. The
+// pattern of a password is slow for the whole of a large output, and is not a
+// prompt in the middle of it.
+func lastPart(c string) string {
+	if len(c) <= maxPrompt {
+		return c
+	}
+	c = c[len(c)-maxPrompt:]
+	if i := strings.IndexByte(c, '\n'); i >= 0 && i < len(c)-1 {
+		c = c[i+1:]
+	}
+	return c
 }
 
 // flush writes the lines changed in the buffer, with their colors.

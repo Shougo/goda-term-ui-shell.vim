@@ -129,7 +129,8 @@ func (o *outputWriter) showImages(ctx context.Context, end bool) {
 // imageColumn is the column of the image n on the line i of r (0: not
 // there now).
 func imageColumn(r *renderer, i, n int) int {
-	if i >= len(r.lines) {
+	i -= r.base
+	if i < 0 || i >= len(r.lines) {
 		return 0
 	}
 	for _, img := range r.lines[i].images {
