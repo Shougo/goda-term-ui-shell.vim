@@ -83,17 +83,18 @@ function! goda_term#ui#shell#_new_command_line(bufnr, params, command_line) abor
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt_highlight', a:params.promptHighlight)
   let user_prompts = a:params.userPrompt ==# '' ? []
         \ : split(eval(a:params.userPrompt), "\n")
-  let lines = getbufline(a:bufnr, 1, '$')
-  let last = empty(lines) ? '' : lines[-1]
+  " (Not all the lines: the output above may have millions.)
+  let end = s:line_count(a:bufnr)
+  let last = getbufoneline(a:bufnr, '$')
   if last ==# prompt
     " The user prompt of the prompt replaced goes too.
     let pos = -1
-    let check = len(lines) - 1
+    let check = end - 1
     " (Not more: the output above it may look like one, a table of "|".)
-    let first = len(lines) - getbufvar(a:bufnr, 'goda_term_ui_shell_user_prompt', {})
+    let first = end - getbufvar(a:bufnr, 'goda_term_ui_shell_user_prompt', {})
           \ ->get('lines', 0)
     while check > 0 && check >= first
-          \ && lines[check - 1] =~# '^' . a:params.userPromptPattern
+          \ && getbufoneline(a:bufnr, check) =~# '^' . a:params.userPromptPattern
       let pos = check
       let check -= 1
     endwhile
@@ -109,7 +110,7 @@ function! goda_term#ui#shell#_new_command_line(bufnr, params, command_line) abor
     call appendbufline(a:bufnr, '$', prompt_lines)
   endif
   call setbufvar(a:bufnr, '&modified', 0)
-  let lnum = len(getbufline(a:bufnr, 1, '$')) - len(rest)
+  let lnum = s:line_count(a:bufnr) - len(rest)
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', lnum)
   " For goda_term#ui#shell#redraw_user_prompt().
   call setbufvar(a:bufnr, 'goda_term_ui_shell_user_prompt', #{
@@ -123,6 +124,10 @@ function! goda_term#ui#shell#_new_command_line(bufnr, params, command_line) abor
   call goda_term#ui#shell#_move_cursor_last(a:bufnr)
   " Also when the output of a command ended (no key, no redraw).
   redraw
+endfunction
+
+function! s:line_count(bufnr) abort
+  return getbufinfo(a:bufnr)[0].linecount
 endfunction
 
 " The {count} lines of the user prompt above the prompt of line {lnum}.
@@ -269,8 +274,10 @@ function! goda_term#ui#shell#_continue(bufnr) abort
   redraw
 endfunction
 
-" The output lines from {lnum} (replaced), with their highlights: [line
-" (from 0), col, length, group, name, priority]. With {ended}, the last one
+" The output lines from {lnum} (replaced), with their highlights: [group,
+" name, priority, ranges], the ranges [lnum, col, lnum, the col after it].
+" There is no undo of the output, nor of what is before it: it would take
+" more memory than the output itself. With {ended}, the last one
 " ended ("\n"): the cursor goes to an empty line after it, as in a terminal
 " (at the end of a long line, the window would scroll to the side).
 function! goda_term#ui#shell#_flush(bufnr, lnum, lines, highlights, ended = v:false) abort
@@ -284,25 +291,30 @@ function! goda_term#ui#shell#_flush(bufnr, lnum, lines, highlights, ended = v:fa
   elseif !empty(prop_type_list(#{bufnr: a:bufnr}))
     call prop_clear(a:lnum, min([end, getbufinfo(a:bufnr)[0].linecount]), #{bufnr: a:bufnr})
   endif
-  call setbufline(a:bufnr, a:lnum, a:lines)
-  if !empty(a:highlights)
-    " (As s:highlight() for each, in Lua or Vim9 script: thousands in the
-    " colored output of a command.)
-    let missing = has('nvim')
-          \ ? luaeval("require('goda_term.ui.shell.highlight').add("
-          \          .. "_A[1],_A[2],_A[3],_A[4],_A[5])",
-          \          [a:bufnr, s:namespace, a:lnum, a:lines, a:highlights])
-          \ : goda_term#ui#shell#highlight#Add(
-          \          a:bufnr, a:lnum, a:lines, a:highlights)
-    for group in missing
-      echohl ErrorMsg
-      echomsg printf('goda-term: highlight "%s" does not exist', group)
-      echohl None
-    endfor
-  endif
-  if a:ended && getbufinfo(a:bufnr)[0].linecount <= end
-    call appendbufline(a:bufnr, '$', '')
-  endif
+  let undolevels = getbufvar(a:bufnr, '&undolevels')
+  call setbufvar(a:bufnr, '&undolevels', -1)
+  try
+    call setbufline(a:bufnr, a:lnum, a:lines)
+    if !empty(a:highlights)
+      " (As s:highlight() for each, in Lua or Vim9 script: thousands in the
+      " colored output of a command.)
+      let missing = has('nvim')
+            \ ? luaeval("require('goda_term.ui.shell.highlight').add("
+            \          .. "_A[1],_A[2],_A[3])",
+            \          [a:bufnr, s:namespace, a:highlights])
+            \ : goda_term#ui#shell#highlight#Add(a:bufnr, a:highlights)
+      for group in missing
+        echohl ErrorMsg
+        echomsg printf('goda-term: highlight "%s" does not exist', group)
+        echohl None
+      endfor
+    endif
+    if a:ended && s:line_count(a:bufnr) <= end
+      call appendbufline(a:bufnr, '$', '')
+    endif
+  finally
+    call setbufvar(a:bufnr, '&undolevels', undolevels)
+  endtry
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt', getbufoneline(a:bufnr, '$'))
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', 0)
   call setbufvar(a:bufnr, '&modified', 0)

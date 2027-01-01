@@ -379,7 +379,8 @@ flushIntervalMs		(number)
 		How often the output is written.  A large output is written
 		sooner, in parts, and the command waits while the editor is
 		busy with it (at most half of the time), so that the editor
-		can be used meanwhile.  The cursor follows it when it
+		can be used meanwhile.  The output cannot be undone (|undo|),
+		nor what is before it.  The cursor follows it when it
 		is on the last line: moved up to read the output, it stays
 		there until the next command or prompt.
 		Default: 100

@@ -910,17 +910,9 @@ func (o *outputWriter) flush(ctx context.Context) {
 	if len(lines) == 0 || !o.ours() {
 		return
 	}
-	texts := make([]string, len(lines))
-	hls := [][]any{}
-	for i, l := range lines {
-		texts[i] = l.text
-		for _, s := range l.spans {
-			if g, name, prio := o.p.ANSIColorHighlights.group(s); g != "" {
-				hls = append(hls, []any{i, s.col, s.length, g, name, prio})
-			}
-		}
-	}
-	if _, err := o.h.Call(ctx, "goda_term#ui#shell#_flush", o.bufnr, o.promptLine+1+first, texts, hls, !o.r.partial); err != nil {
+	lnum := o.promptLine + 1 + first
+	texts, hls := o.p.ANSIColorHighlights.texts(lines, lnum)
+	if _, err := o.h.Call(ctx, "goda_term#ui#shell#_flush", o.bufnr, lnum, texts, hls, !o.r.partial); err != nil {
 		log.Printf("goda-term: %v", err)
 		return
 	}
@@ -956,6 +948,39 @@ func (t *instance) finished(ctx context.Context, h sdk.Host, code int) {
 	if _, err := h.Call(ctx, "goda_term#ui#shell#_finished", bufnr, code); err != nil {
 		log.Printf("goda-term: %v", err)
 	}
+}
+
+// texts are the texts of the lines, from the line lnum of the buffer, and
+// their highlights, [group, name, priority, ranges] for each name, the
+// ranges as prop_add_list() of Vim has them: [lnum, col, lnum, the col after
+// it]. (Thousands of them in the colored output of a command: the editor
+// takes longer to read them than to add them.)
+func (c ANSIColorHighlights) texts(lines []outLine, lnum int) ([]string, [][]any) {
+	type key struct {
+		attr  string
+		color int
+	}
+	texts := make([]string, len(lines))
+	var keys []key
+	ranges := map[key][][4]int{}
+	for i, l := range lines {
+		texts[i] = l.text
+		for _, s := range l.spans {
+			k := key{s.attr, s.color}
+			rs, ok := ranges[k]
+			if !ok {
+				keys = append(keys, k)
+			}
+			ranges[k] = append(rs, [4]int{lnum + i, s.col, lnum + i, s.col + s.length})
+		}
+	}
+	hls := [][]any{}
+	for _, k := range keys {
+		if g, name, prio := c.group(span{attr: k.attr, color: k.color}); g != "" {
+			hls = append(hls, []any{g, name, prio, ranges[k]})
+		}
+	}
+	return texts, hls
 }
 
 // group is the highlight of a span: the group, the name of its text

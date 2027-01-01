@@ -53,3 +53,34 @@ func TestPace(t *testing.T) {
 	check("slow", p.wait(now, false), 300*ms)
 	check("slow, much", p.wait(now, true), 300*ms)
 }
+
+// The ranges of the highlights by their name, those of no group left out.
+func TestTexts(t *testing.T) {
+	r := newRenderer()
+	r.write("\x1b[31mred\x1b[32mgreen\x1b[0m\n\x1b[1;31mred\n")
+	_, ls := r.take()
+	texts, hls := ANSIColorHighlights{Fgs: []string{"", "Red"}, Bold: "Bold"}.texts(ls, 11)
+	if got := strings.Join(texts, "|"); got != "redgreen|red" || len(hls) != 2 {
+		t.Fatalf("%q %v", got, hls)
+	}
+	for i, want := range []struct {
+		group, name string
+		prio        int
+		ranges      [][4]int
+	}{
+		{"Red", "ANSIColorFG1", 30, [][4]int{{11, 1, 11, 4}, {12, 1, 12, 4}}},
+		{"Bold", "ANSIColorBold", 10, [][4]int{{12, 1, 12, 4}}},
+	} {
+		h := hls[i]
+		rs, _ := h[3].([][4]int)
+		if h[0] != want.group || h[1] != want.name || h[2] != want.prio || len(rs) != len(want.ranges) {
+			t.Errorf("%v, want %v", h, want)
+			continue
+		}
+		for k := range rs {
+			if rs[k] != want.ranges[k] {
+				t.Errorf("%v, want %v", h, want)
+			}
+		}
+	}
+}
