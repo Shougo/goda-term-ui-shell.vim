@@ -131,10 +131,12 @@ func (u ui) New() term.Instance { return &instance{p: u.p, bufnr: -1} }
 
 type instance struct {
 	// p are the params of New.
-	p     Params
-	mu    sync.Mutex
-	name  string
-	bufnr int
+	p Params
+	// userMu: one builtin of the user runs at a time.
+	userMu sync.Mutex
+	mu     sync.Mutex
+	name   string
+	bufnr  int
 	shellState
 	// job is the command running, if any.
 	job   *pty.Pty

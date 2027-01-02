@@ -64,7 +64,12 @@ type BuiltinResult struct {
 func (t *instance) userBuiltin(name string, b Builtin) builtin {
 	return func(ctx context.Context, in *interp, args []string) (int, bool, error) {
 		bufnr, _, _ := t.get()
-		r, err := b(ctx, in.h, BuiltinArgs{Name: name, Args: args, Cwd: in.cwd(), Bufnr: bufnr})
+		r, err := func() (BuiltinResult, error) {
+			// (The parts of a pipe run together.)
+			t.userMu.Lock()
+			defer t.userMu.Unlock()
+			return b(ctx, in.h, BuiltinArgs{Name: name, Args: args, Cwd: in.cwd(), Bufnr: bufnr})
+		}()
 		for _, e := range r.Errors {
 			in.printError(e)
 		}

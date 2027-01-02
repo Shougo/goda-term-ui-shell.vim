@@ -353,7 +353,8 @@ and its buffer.  What it returns (shell.BuiltinResult):
 	Code	Its exit code ("vimcall x && ...").
 An error returned is an error message too, and the exit code 1 (when Code
 is 0).  As the other builtins, it is not in a pseudo terminal (it cannot
-read the input); its output goes to its pipe or redirection.  "type"
+read the input); its output goes to its pipe or redirection.  Those of a pipe
+run one after another ("vimcall a | vimcall b"), not at the same time.  "type"
 and "command -v" say it is a builtin, and the command line highlights it as
 one.  A builtin of the shell ("cd", "test", ...) or a reserved word ("if",
 "for", ...) of the same name is run instead of it.  Their names are
