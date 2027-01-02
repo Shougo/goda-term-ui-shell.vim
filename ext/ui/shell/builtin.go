@@ -95,11 +95,11 @@ func (t *instance) userBuiltin(name string, b Builtin) builtin {
 }
 
 // substUserBuiltin is the output of the builtin b of the user in $(...)
-// (its exit code not looked at, as that of a command).
-func (t *instance) substUserBuiltin(ctx context.Context, h sdk.Host, b Builtin, name string, args []string) string {
-	out, _ := t.runUserBuiltin(ctx, h, b, name, args)
+// and its exit code.
+func (t *instance) substUserBuiltin(ctx context.Context, h sdk.Host, b Builtin, name string, args []string) (string, int) {
+	out, code := t.runUserBuiltin(ctx, h, b, name, args)
 	if len(out) == 0 {
-		return ""
+		return "", code
 	}
-	return strings.Join(out, "\n") + "\n"
+	return strings.Join(out, "\n") + "\n", code
 }

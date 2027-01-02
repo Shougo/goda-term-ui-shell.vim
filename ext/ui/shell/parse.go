@@ -1216,7 +1216,7 @@ func isVarChar(c byte) bool { return isVarStart(c) || '0' <= c && c <= '9' }
 
 var varName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// expandVariables expands $VAR and ${VAR}; invalid ones stay as they are.
+// expandVariables expands $VAR, ${VAR} and $?; invalid ones stay as they are.
 func expandVariables(text string, lookup func(string) (string, bool)) string {
 	var out strings.Builder
 	for i := 0; i < len(text); i++ {
@@ -1224,6 +1224,14 @@ func expandVariables(text string, lookup func(string) (string, bool)) string {
 		if c != '$' || i+1 >= len(text) {
 			out.WriteByte(c)
 			continue
+		}
+		if text[i+1] == '?' {
+			// (Without one, not in a command line that runs, it is itself.)
+			if v, ok := lookup("?"); ok {
+				out.WriteString(v)
+				i++
+				continue
+			}
 		}
 		if text[i+1] == '{' {
 			end := strings.IndexByte(text[i+2:], '}')
@@ -1233,7 +1241,7 @@ func expandVariables(text string, lookup func(string) (string, bool)) string {
 			}
 			end += i + 2
 			name := text[i+2 : end]
-			if !varName.MatchString(name) {
+			if !varName.MatchString(name) && name != "?" {
 				out.WriteString(text[i : end+1])
 			} else {
 				v, _ := lookup(name)

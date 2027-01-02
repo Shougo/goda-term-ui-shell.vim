@@ -88,7 +88,7 @@ func (in *interp) run(script *listNode) {
 		return
 	}
 	if in.ctx.Err() != nil {
-		code = 130
+		code = in.setStatus(130)
 		bufnr, _, _ := in.t.get()
 		_, _ = in.h.Call(ctx, "goda_term#ui#shell#_message", bufnr, "goda-term: interrupted")
 	}
@@ -145,12 +145,23 @@ func (in *interp) andOr(ao *andOrNode) int {
 
 func (in *interp) pipe(pn *pipeNode) int {
 	if !pn.neg {
-		return in.command(pn.cmd)
+		return in.setStatus(in.command(pn.cmd))
 	}
 	in.quiet++
 	code := in.command(pn.cmd)
 	in.quiet--
-	return status(code != 0)
+	return in.setStatus(status(code != 0))
+}
+
+// setStatus makes code "$?" (that of a command killed: 130), and gives it.
+func (in *interp) setStatus(code int) int {
+	in.t.mu.Lock()
+	in.t.status = code
+	if code < 0 {
+		in.t.status = 130
+	}
+	in.t.mu.Unlock()
+	return code
 }
 
 func (in *interp) command(n scriptNode) int {
@@ -242,7 +253,7 @@ func (in *interp) words(words []string) ([]string, error) {
 	_, cwd, _ := in.t.get()
 	line := "for " + strings.Join(words, " ")
 	// (As the words of a command, "for": no assignments.)
-	cl, err := parseCommandLine(cwd, line, mapLookup(in.lookup()), in.substituter())
+	cl, err := parseCommandLine(cwd, line, mapLookup(in.lookup()), in.substituter(new(int)))
 	if err != nil {
 		return nil, err
 	}
@@ -293,11 +304,12 @@ func (in *interp) loopControl(cmd string, args []string) int {
 func (in *interp) printError(msg string) { printError(context.Background(), in.h, msg) }
 
 // lookup is the variables of the commands: those of the shell, over the
-// environment.
+// environment, and "?".
 func (in *interp) lookup() map[string]string {
 	m := maps.Clone(in.environ)
 	in.t.mu.Lock()
 	maps.Copy(m, in.t.vars)
+	m["?"] = strconv.Itoa(in.t.status)
 	in.t.mu.Unlock()
 	return m
 }
@@ -324,9 +336,9 @@ func mapLookup(m map[string]string) func(string) (string, bool) {
 }
 
 // substituter runs the substitutions of the commands, until they are
-// stopped.
-func (in *interp) substituter() substFunc {
-	return in.t.substituter(in.ctx, in.h, in.p, in.lookup(), in.exported())
+// stopped; code is the exit code of the last one.
+func (in *interp) substituter(code *int) substFunc {
+	return in.t.substituter(in.ctx, in.h, in.p, in.lookup(), in.exported(), code)
 }
 
 // simple runs the simple command (or pipe) line: its exit code.
@@ -341,6 +353,8 @@ func (in *interp) simple(line string) int {
 		hasSubst = true
 		return noSubst(s)
 	}
+	// substCode is the exit code of the last substitution.
+	substCode := 0
 	lookup := in.lookup()
 	stages, err := t.parse(cwd, in.p, line, lookup, look)
 	if err == nil && len(stages[0].args) > 0 && stages[0].args[0] == "time" {
@@ -361,22 +375,17 @@ func (in *interp) simple(line string) int {
 			in.ctl = ctlAbort
 			return 1
 		}
-		stages, err = t.parse(cwd, in.p, line, lookup, in.substituter())
+		stages, err = t.parse(cwd, in.p, line, lookup, in.substituter(&substCode))
 		if in.stopped() {
 			return 130
 		}
 	}
-	if c := stages; err == nil && !hasSubst && len(c) == 1 &&
-		len(c[0].args)+len(c[0].env)+len(c[0].redirs) == 0 {
-		// Empty variables alone: nothing, as in a shell.
-		return 0
-	}
-	return in.stages(line, stages, err)
+	return in.stages(line, stages, substCode, err)
 }
 
 // stages runs the commands of the command line line, parsed (err: it
-// could not be).
-func (in *interp) stages(line string, stages []parsed, err error) int {
+// could not be); substCode is the exit code of its last substitution.
+func (in *interp) stages(line string, stages []parsed, substCode int, err error) int {
 	t, h := in.t, in.h
 	ctx := context.Background()
 	if err != nil {
@@ -392,12 +401,13 @@ func (in *interp) stages(line string, stages []parsed, err error) int {
 		return 127
 	}
 	if len(stages[0].args) == 0 {
-		if c := stages[0]; len(stages) == 1 && len(c.redirs) == 0 && len(c.env) > 0 {
-			// Assignments alone: variables of the shell.
+		if c := stages[0]; len(stages) == 1 && len(c.redirs) == 0 {
+			// Assignments alone: variables of the shell ("x=$(false)"
+			// fails). Or empty words: nothing.
 			for k, v := range c.env {
 				t.setVar(k, v)
 			}
-			return 0
+			return substCode
 		}
 		return 1
 	}

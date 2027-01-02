@@ -55,6 +55,9 @@ glob that matches nothing is itself.
 The value of a variable is one word, its spaces in it, as in zsh; an empty or
 unset one out of quotes is no word ("cp $opt a b" with $opt empty is "cp a b",
 and "[ -n $x ]" is "[ -n ]", which is true: write "$x" in quotes there).
+"$?" ("${?}") is the exit code of the last command, that of the command line
+before too; "x=$(cmd)" exits with that of cmd ("if x=$(grep ...); then").
+
 						*goda-term-ui-shell-param*
 A "${...}" of a variable may have, as in bash (and in the "{word}" and the
 "{pattern}", quotes, variables and substitutions):
@@ -91,11 +94,11 @@ is the output of {command}, its new lines at the end removed: >
 substitutions, run before the command it is in, in the directory of the
 shell, without a terminal (its input is empty).  Vim does not wait for
 it: "terminate" (<C-c>) stops it, with the commands it started, and the
-command line.  Its error goes to the messages; its exit code is not looked
-at, but a command not found is an error.  Out of quotes, its output is
-split into words at the spaces, tabs and new lines (an empty one is no
-word); it is no glob and is not expanded again.  A builtin cannot be in
-it, but "command", "type", "which" and those of your own
+command line.  Its error goes to the messages; its exit code is only that
+of assignments alone ("x=$(cmd) || ..."), but a command not found is an
+error.  Out of quotes, its output is split into words at the spaces, tabs
+and new lines (an empty one is no word); it is no glob and is not expanded
+again.  A builtin cannot be in it, but "command", "type", "which" and those of your own
 (|goda-term-ui-shell-builtins|) can ("$(command -v python3)").  Not
 supported: commands one after another ("a; b") in it.
 "`{command}`" is the same, but in it "\`", "\\" and "\$" are "`", "\" and

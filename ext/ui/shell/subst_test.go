@@ -156,7 +156,7 @@ func TestRunCaptured(t *testing.T) {
 		t.Fatal(err)
 	}
 	getenv := func(string) (string, bool) { return "", false }
-	run := func(line string) (string, string, error) {
+	run := func(line string) (string, string, int, error) {
 		t.Helper()
 		stages, err := parsePipeline(cwd, line, getenv, nil)
 		if err != nil {
@@ -170,20 +170,25 @@ func TestRunCaptured(t *testing.T) {
 		}
 		return runCaptured(context.Background(), cwd, stages, paths, map[string]string{"PATH": os.Getenv("PATH")})
 	}
-	for _, tc := range []struct{ in, out, err string }{
-		{"printf 'a b\n'", "a b\n", ""},
-		{"printf 'x\ny\n' | tr a-z A-Z | sort -r", "Y\nX\n", ""},
-		{"sh -c 'echo out; echo err >&2'", "out\n", "err\n"},
-		{"sh -c 'echo err >&2' 2>&1", "err\n", ""},
-		{"A=1 sh -c 'echo $A; exit 3'", "1\n", ""},
-		{"pwd", cwd + "\n", ""},
-		{"cat", "", ""},
-		{"printf x > file", "", ""},
-		{"cat < file", "x", ""},
+	for _, tc := range []struct {
+		in, out, err string
+		code         int
+	}{
+		{"printf 'a b\n'", "a b\n", "", 0},
+		{"printf 'x\ny\n' | tr a-z A-Z | sort -r", "Y\nX\n", "", 0},
+		{"sh -c 'echo out; echo err >&2'", "out\n", "err\n", 0},
+		{"sh -c 'echo err >&2' 2>&1", "err\n", "", 0},
+		{"A=1 sh -c 'echo $A; exit 3'", "1\n", "", 3},
+		{"pwd", cwd + "\n", "", 0},
+		{"cat", "", "", 0},
+		{"printf x > file", "", "", 0},
+		{"cat < file", "x", "", 0},
+		{"false | true", "", "", 0},
+		{"true | false", "", "", 1},
 	} {
-		out, errOut, err := run(tc.in)
-		if err != nil || out != tc.out || errOut != tc.err {
-			t.Errorf("%s: %q %q %v", tc.in, out, errOut, err)
+		out, errOut, code, err := run(tc.in)
+		if err != nil || out != tc.out || errOut != tc.err || code != tc.code {
+			t.Errorf("%s: %q %q %d %v", tc.in, out, errOut, code, err)
 		}
 	}
 	// Stopped: its commands too, and those they started.
@@ -200,13 +205,13 @@ func TestRunCaptured(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		start := time.Now()
-		out, _, err := runCaptured(ctx, cwd, stages, paths, map[string]string{"PATH": os.Getenv("PATH")})
+		out, _, _, err := runCaptured(ctx, cwd, stages, paths, map[string]string{"PATH": os.Getenv("PATH")})
 		cancel()
 		if !errors.Is(err, context.DeadlineExceeded) || out != "" || time.Since(start) > 5*time.Second {
 			t.Errorf("%s stopped: %q %v in %v", in, out, err, time.Since(start))
 		}
 	}
-	if _, _, err := runCaptured(context.Background(), cwd, []parsed{{args: []string{"x"}}},
+	if _, _, _, err := runCaptured(context.Background(), cwd, []parsed{{args: []string{"x"}}},
 		[]string{filepath.Join(cwd, "nothere")}, nil); err == nil {
 		t.Error("no command: no error")
 	}

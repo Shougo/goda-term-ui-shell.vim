@@ -107,6 +107,20 @@ func TestInterp(t *testing.T) {
 		{"x=1; y=${e:?}; x=2", "1"},
 		{"x=1; for i in ${e:?}; do x=2; done; x=3", "1"},
 		{"e=; x=1 $e", "1"},
+		{"[ a = b ]; x=$?", "1"},
+		{"[ a = b ]; [ a = a ]; x=$?${?}", "00"},
+		{"nothere; x=$?", "127"},
+		{"! [ a = a ]; x=\"code $?\"", "code 1"},
+		{"[ a = b ] || x=$?", "1"},
+		{"if [ a = b ]; then x=1; else x=$?; fi", "1"},
+		{"if [ a = b ]; then x=1; fi; x=$?", "0"},
+		{"[ a = b ]; x=$(($? + 1))", "2"},
+		{"y=$(command -v nothere) || x=no", "no"},
+		{"y=$(command -v dtty) && x=$?$y", "0/opt/bin/dtty"},
+		{"if y=$(type nothere); then x=1; else x=$?; fi", "1"},
+		{"y=$(command -v nothere)$(command -v dtty); x=$?", "0"},
+		{"y=$(command -v nothere); y=a; x=$?", "0"},
+		{"$(command -v nothere) || x=no", "no"},
 		{"e=; [ -n $e ] && x=yes", "yes"},
 		{"e=; [ -n \"$e\" ] || x=no", "no"},
 		{"! [ a = b ] && x=y", "y"},
@@ -175,7 +189,7 @@ func TestInterp(t *testing.T) {
 	if got := in.exported(); !maps.Equal(got, map[string]string{"EXPORTED": "x"}) {
 		t.Errorf("exported: %v", got)
 	}
-	if got := in.lookup(); !maps.Equal(got, map[string]string{"EXPORTED": "x", "y": "1"}) {
+	if got := in.lookup(); !maps.Equal(got, map[string]string{"EXPORTED": "x", "y": "1", "?": "0"}) {
 		t.Errorf("lookup: %v", got)
 	}
 }

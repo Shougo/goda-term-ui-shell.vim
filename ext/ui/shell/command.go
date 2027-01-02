@@ -49,17 +49,17 @@ func (t *instance) printLookup(f lookupFunc) builtin {
 	}
 }
 
-// substLookup is the output of the lookup builtin f in $(...) (its exit
-// code not looked at, as that of a command).
-func substLookup(ctx context.Context, h sdk.Host, p Params, f lookupFunc, args []string) (string, error) {
-	out, errs, _, err := f(ctx, h, p, args)
+// substLookup is the output of the lookup builtin f in $(...), and its exit
+// code.
+func substLookup(ctx context.Context, h sdk.Host, p Params, f lookupFunc, args []string) (string, int, error) {
+	out, errs, code, err := f(ctx, h, p, args)
 	for _, e := range errs {
 		printError(ctx, h, e)
 	}
 	if err != nil || len(out) == 0 {
-		return "", err
+		return "", code, err
 	}
-	return strings.Join(out, "\n") + "\n", nil
+	return strings.Join(out, "\n") + "\n", code, nil
 }
 
 // options is the options of args (each one of letters) and the words

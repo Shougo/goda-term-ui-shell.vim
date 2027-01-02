@@ -144,6 +144,8 @@ type instance struct {
 	interp *interp
 	// vars are the variables of the shell ("name=value" alone).
 	vars map[string]string
+	// status is the exit code of the last command ("$?").
+	status int
 }
 
 // setVar sets the variable name of the shell.

@@ -118,7 +118,7 @@ func checkVariable(s string) error {
 		return nil
 	}
 	name, _, closed := strings.Cut(s[2:], "}")
-	if closed && varName.MatchString(name) {
+	if closed && (varName.MatchString(name) || name == "?") {
 		return nil
 	}
 	if closed && !strings.Contains(name, "\n") {

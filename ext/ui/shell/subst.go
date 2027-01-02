@@ -26,8 +26,9 @@ func noSubst(string) (string, error) { return "1", nil }
 
 // substituter runs the substitutions of a command line, in the directory
 // of the shell, with the variables of lookup, and environ (the
-// environment of their commands).
-func (t *instance) substituter(ctx context.Context, h sdk.Host, p Params, lookup, environ map[string]string) substFunc {
+// environment of their commands); code is the exit code of the last one.
+func (t *instance) substituter(ctx context.Context, h sdk.Host, p Params, lookup, environ map[string]string,
+	code *int) substFunc {
 	var subst substFunc
 	subst = func(line string) (string, error) {
 		_, cwd, _ := t.get()
@@ -37,6 +38,7 @@ func (t *instance) substituter(ctx context.Context, h sdk.Host, p Params, lookup
 		}
 		switch {
 		case len(items) == 0:
+			*code = 0
 			return "", nil
 		case len(items) > 1:
 			return "", fmt.Errorf("%w: $(%s)", errSubstList, line)
@@ -52,11 +54,15 @@ func (t *instance) substituter(ctx context.Context, h sdk.Host, p Params, lookup
 		if c := stages[0]; len(stages) == 1 && len(c.args) > 0 && len(c.redirs) == 0 {
 			if f := t.lookups()[c.args[0]]; f != nil {
 				// "command -v name", "type name", "which name": its output.
-				return substLookup(ctx, h, p, f, c.args[1:])
+				out, n, err := substLookup(ctx, h, p, f, c.args[1:])
+				*code = n
+				return out, err
 			}
 			if b := t.p.Builtins[c.args[0]]; b != nil && t.ownBuiltins()[c.args[0]] == nil {
 				// A builtin of the user: its output.
-				return t.substUserBuiltin(ctx, h, b, c.args[0], c.args[1:]), nil
+				out, n := t.substUserBuiltin(ctx, h, b, c.args[0], c.args[1:])
+				*code = n
+				return out, nil
 			}
 		}
 		paths := make([]string, len(stages))
@@ -76,7 +82,8 @@ func (t *instance) substituter(ctx context.Context, h sdk.Host, p Params, lookup
 				return "", fmt.Errorf("%s is not an executable file", name)
 			}
 		}
-		out, errOut, err := runCaptured(ctx, cwd, stages, paths, environ)
+		out, errOut, n, err := runCaptured(ctx, cwd, stages, paths, environ)
+		*code = n
 		// Its error, as that of a command, to be seen.
 		for l := range strings.SplitSeq(strings.TrimRight(errOut, "\r\n"), "\n") {
 			if l != "" {
@@ -89,11 +96,11 @@ func (t *instance) substituter(ctx context.Context, h sdk.Host, p Params, lookup
 }
 
 // runCaptured runs the pipeline of the stages (paths: their commands) in
-// cwd, its input nothing: its output and its error. Its exit code is not
-// an error (as in a shell); a command that cannot start is, and ctx done
+// cwd, its input nothing: its output, its error and its exit code (not an
+// error, as in a shell); a command that cannot start is, and ctx done
 // (its commands stopped).
 func runCaptured(ctx context.Context, cwd string, stages []parsed, paths []string,
-	environ map[string]string) (stdout, stderr string, err error) {
+	environ map[string]string) (stdout, stderr string, code int, err error) {
 	// The parent's ends of the pipes, closed once the commands have them.
 	var parents []io.Closer
 	closeParents := func() {
@@ -105,13 +112,13 @@ func runCaptured(ctx context.Context, cwd string, stages []parsed, paths []strin
 	defer closeParents()
 	outR, outW, err := os.Pipe()
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 	errR, errW, err := os.Pipe()
 	if err != nil {
 		outR.Close()
 		outW.Close()
-		return "", "", err
+		return "", "", 0, err
 	}
 	parents = append(parents, outW, errW)
 	var out, errOut bytes.Buffer
@@ -173,9 +180,9 @@ func runCaptured(ctx context.Context, cwd string, stages []parsed, paths []strin
 }
 
 // finish waits for the commands started, after the parent's ends of their
-// pipes are closed, and for their output and error.
+// pipes are closed, and for their output and error; code is that of the last.
 func finish(ctx context.Context, started []*exec.Cmd, closeParents func(), outDone, errDone <-chan struct{},
-	out, errOut *bytes.Buffer, err error) (string, string, error) {
+	out, errOut *bytes.Buffer, err error) (stdout, stderr string, code int, _ error) {
 	closeParents()
 	if err != nil {
 		for _, c := range started {
@@ -184,13 +191,17 @@ func finish(ctx context.Context, started []*exec.Cmd, closeParents func(), outDo
 	}
 	for _, c := range started {
 		_ = c.Wait()
+		// (-1: killed.)
+		if code = c.ProcessState.ExitCode(); code < 0 {
+			code = 128
+		}
 	}
 	<-outDone
 	<-errDone
 	if err == nil && ctx.Err() != nil {
 		err = ctx.Err()
 	}
-	return out.String(), errOut.String(), err
+	return out.String(), errOut.String(), code, err
 }
 
 // closerFunc is f as an io.Closer.
