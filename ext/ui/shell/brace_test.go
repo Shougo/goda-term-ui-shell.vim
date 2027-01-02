@@ -7,7 +7,8 @@ import (
 	"testing"
 )
 
-// The braces of a word: the words are those of bash 5.2.
+// The braces of a word: the words are those of bash 5.2 (but
+// "$x{a,b}", that of zsh).
 func TestBraces(t *testing.T) {
 	env := map[string]string{"x": "X", "HOME": "/home/me"}
 	getenv := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
@@ -22,7 +23,7 @@ func TestBraces(t *testing.T) {
 		"{01..3} {9..11} {-1..1} {3..1} {1..1}":   "01|02|03|9|10|11|-1|0|1|3|2|1|1",
 		"{1..9..4} {9..1..4} {1..3..0} {a..e..2}": "1|5|9|9|5|1|1|2|3|a|c|e",
 		"{1..a} {1.5..2} {1..} {a..bc}":           "{1..a}|{1.5..2}|{1..}|{a..bc}",
-		"{$x,${x}y,$(cmd),${x:-a,b}} $x{a,b}":     "X|Xy|cmd|X",
+		"{$x,${x}y,$(cmd),${x:-a,b}} $x{a,b}":     "X|Xy|cmd|X|Xa|Xb",
 		"{~/a,~/b} --p={a,b} {a,b}=c":             "/home/me/a|/home/me/b|--p=a|--p=b|a=c|b=c",
 	} {
 		p, err := parseCommandLine(t.TempDir(), "p "+in, getenv, subst)

@@ -54,8 +54,9 @@ The globs match as those of a shell: not the names that start with "."
 glob that matches nothing is itself.
 "{a,b}" in a word is a word for each, as in bash ("cp a.txt{,.bak}" is "cp
 a.txt a.txt.bak"), and "{1..3}", "{01..10}", "{a..e}" and "{1..9..2}" (by
-steps) are sequences; other braces are characters ("{}", "@{u}"), and so are
-those in quotes, after a backslash, and in the value of an assignment.
+steps) are sequences; "$x{a,b}" is "${x}a" and "${x}b", as in zsh.  Other
+braces are characters ("{}", "@{u}"), and so are those in quotes, after a
+backslash, and in the value of an assignment.
 The value of a variable is one word, its spaces in it, as in zsh; an empty or
 unset one out of quotes is no word ("cp $opt a b" with $opt empty is "cp a b",
 and "[ -n $x ]" is "[ -n ]", which is true: write "$x" in quotes there).

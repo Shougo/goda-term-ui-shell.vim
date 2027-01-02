@@ -10,16 +10,17 @@ import (
 
 // The braces of a word, as in bash: "{a,b}" is a word for each, "{1..3}" and
 // "{a..e}" those of the sequence ("{1..9..2}": by steps). They are expanded
-// first: "$a{b,c}" is "$ab" and "$ac".  Others are characters ("{}",
-// "@{u}"), and so are those in quotes or after a backslash.
+// first, but "$a{b,c}" is "${a}b" and "${a}c", as in zsh ("$ab" and "$ac" in
+// bash).  Others are characters ("{}", "@{u}"), and so are those in quotes or
+// after a backslash.
 
 // maxBraces is how many words the braces of one may make.
 const maxBraces = 1 << 16
 
 var errBraces = errors.New("too many words of braces")
 
-// braceElem is a character of a word out of quotes, a "${NAME}", or a
-// segment (seg).
+// braceElem is a character of a word out of quotes, a "$NAME" or a "${NAME}",
+// or a segment (seg).
 type braceElem struct {
 	text string
 	seg  *segment
@@ -44,6 +45,10 @@ func expandBraces(t token) ([]token, error) {
 			if strings.HasPrefix(text, "${") {
 				if end := strings.IndexByte(text, '}'); end > 0 {
 					n = end + 1
+				}
+			} else if text[0] == '$' && len(text) > 1 && isVarStart(text[1]) {
+				for n = 2; n < len(text) && isVarChar(text[n]); {
+					n++
 				}
 			}
 			braces = braces || text[0] == '{'
@@ -82,6 +87,10 @@ func braceToken(elems []braceElem) token {
 			continue
 		}
 		text.WriteString(e.text)
+		if len(e.text) > 1 && e.text[0] == '$' {
+			// What a brace puts after a "$NAME" is not in its name.
+			flush()
+		}
 	}
 	flush()
 	for _, s := range t.segments {

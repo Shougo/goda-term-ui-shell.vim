@@ -49,6 +49,7 @@ var bashLines = []struct {
 	{"printf '[%s]' *.txt d/* */ .n* [!a].txt '*.txt' [[:lower:]].go", "[a.txt][b.txt][d/x.go][d/][.n*][b.txt][*.txt][[[:lower:]].go]", nil},
 	{"printf '[%s]' http://h/?a=1 HEAD^ @{u} a@{0} {} 100%", "[http://h/?a=1][HEAD^][@{u}][a@{0}][{}][100%]", nil},
 	{"printf '[%s]' x{1..3} {a,b}.c", "[x1][x2][x3][a.c][b.c]", nil},
+	{"x=a; printf '[%s]' $x{1,2} {$x,b}c ${x}{1,2}", "[bc][a1][a2]", new("[a1][a2][ac][bc][a1][a2]")},
 	{"cp a.txt{,.bak}; cat a.txt.bak", "A", nil},
 	{`echo "a\tb"`, `a\tb`, new("a\tb")},
 	// Variables.
@@ -187,7 +188,8 @@ var bashVars = map[string]string{
 func bashWord() pbt.Gen[string] {
 	// Text, out of the quotes and in them.
 	text := pbt.SampledFrom([]string{"a", "b", ".", "/", "*", "?", "[ab]", "[!a]", "あ", "B", "-", ":", "1", "#", "%"})
-	value := pbt.SampledFrom([]string{"$x", "${x}", "$e", "${w}", "$p", "$nosuch", "$((1 + 1))"})
+	// ("$x{a,b}" is "$xa" and "$xb" in bash alone.)
+	value := pbt.SampledFrom([]string{"${x}", "${e}", "${w}", "${p}", "${nosuch}", "$((1 + 1))"})
 	name := pbt.SampledFrom([]string{"x", "x", "e", "w", "p", "q", "nosuch"})
 	join := func(g pbt.Gen[string], n int) pbt.Gen[string] {
 		return pbt.Map(pbt.SliceOfN(g, 0, n), func(s []string) string { return strings.Join(s, "") })
@@ -213,8 +215,8 @@ func bashWord() pbt.Gen[string] {
 					}),
 					pbt.Bind(change, func(o string) pbt.Gen[string] {
 						return pbt.Bind(pattern, func(w string) pbt.Gen[string] {
-							if o == "/" && (w == "" || w[0] == '/') {
-								// (It would be a "//".)
+							if w == "" || o == "/" && w[0] == '/' {
+								// (What is after it would be in it.)
 								w = "a" + w
 							}
 							return pbt.Map(word, func(r string) string { return "${" + n + o + w + "/" + r + "}" })
@@ -225,7 +227,7 @@ func bashWord() pbt.Gen[string] {
 	quoted := pbt.Map(join(pbt.OneOf(text, value), 2), func(s string) string { return `"` + s + `"` })
 	// (In a pattern, the globs of a value out of quotes are those of bash alone.)
 	pattern := func(more ...pbt.Gen[string]) pbt.Gen[string] {
-		return join(pbt.OneOf(append(more, text, text, escaped, quoted, pbt.SampledFrom([]string{"$x", "${w}", "$e", "$nosuch"}))...), 3)
+		return join(pbt.OneOf(append(more, text, text, escaped, quoted, pbt.SampledFrom([]string{"${x}", "${w}", "${e}", "${nosuch}"}))...), 3)
 	}
 	inner := func(part pbt.Gen[string]) pbt.Gen[string] {
 		return join(pbt.Frequency(pbt.W(4, part), pbt.W(1, param(join(part, 3), pattern())), pbt.W(1, quoted)), 3)
