@@ -195,10 +195,11 @@ func wordSegments(s string, double bool) ([]segment, error) {
 }
 
 // piece is a part of an expanded word; literal: its characters of globs
-// are not (quoted, or the output of a command).
+// are not (quoted); value: it is that of a variable or the output of a
+// command, which is no glob of files, but is in a pattern ("${x#$p}").
 type piece struct {
-	text            string
-	quoted, literal bool
+	text                   string
+	quoted, literal, value bool
 }
 
 func joinPieces(ps []piece) string {
@@ -221,22 +222,28 @@ func expandPieces(segs []segment, lookup func(string) (string, bool), subst subs
 				return nil, err
 			}
 			for _, p := range ps {
-				out = append(out, piece{p.text, quoted || p.quoted, quoted || p.literal})
+				out = append(out, piece{p.text, quoted || p.quoted, quoted || p.literal, p.value})
 			}
 		case s.subst || s.arith:
 			text, err := expandSubst(s, lookup, subst)
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, piece{text, quoted, quoted})
+			out = append(out, piece{text, quoted, quoted, true})
 		case s.quote == quoteSingle:
-			out = append(out, piece{s.text, true, true})
+			out = append(out, piece{s.text, true, true, false})
 		default:
 			text := s.text
 			if i == 0 && !quoted && (text == "~" || strings.HasPrefix(text, "~/")) {
-				text = expandTildes("~", true, lookup) + text[1:]
+				out = append(out, piece{text: expandTildes("~", true, lookup), value: true})
+				text = text[1:]
 			}
-			out = append(out, piece{expandVariables(text, lookup), quoted, quoted})
+			for _, p := range variablePieces(text, lookup) {
+				out = append(out, piece{p.text, quoted, quoted, p.value})
+			}
+			if quoted && text == "" {
+				out = append(out, piece{quoted: true})
+			}
 		}
 	}
 	return out, nil
@@ -248,7 +255,7 @@ func expandParam(p *paramExp, lookup func(string) (string, bool), subst substFun
 	if strings.HasPrefix(p.op, ":") && p.op != ":" {
 		set = value != ""
 	}
-	one := func(s string, err error) ([]piece, error) { return []piece{{text: s}}, err }
+	one := func(s string, err error) ([]piece, error) { return []piece{{text: s, value: true}}, err }
 	switch p.op {
 	case ":-", "-":
 		if set {
@@ -388,7 +395,16 @@ func expandArith(s string, lookup func(string) (string, bool), subst substFunc) 
 func patternRegexp(before string, pattern []piece, after string, shortest bool) *regexp.Regexp {
 	var b strings.Builder
 	b.WriteString("(?s)" + before + "(?:")
+	// (A "[" and its "]" may be around a value: "[$x]".)
+	var joined []piece
 	for _, p := range pattern {
+		if n := len(joined); n > 0 && !p.literal && !joined[n-1].literal {
+			joined[n-1].text += p.text
+		} else {
+			joined = append(joined, p)
+		}
+	}
+	for _, p := range joined {
 		if p.literal {
 			b.WriteString(regexp.QuoteMeta(p.text))
 			continue

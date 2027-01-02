@@ -126,6 +126,21 @@ func TestParseCommandLine(t *testing.T) {
 			t.Errorf("%s: %q %v", in, p.args, err)
 		}
 	}
+	// The value of a variable is no glob, as in zsh; what is typed around it is.
+	env["g"], env["c"], env["x"] = "*.txt", "[ab]", "[x]"
+	for in, want := range map[string][]string{
+		`ls $g ${g} "$g" x$g`:                 {"ls", "*.txt", "*.txt", "*.txt", "x*.txt"},
+		`ls $c.txt ${g%.txt} ${g#x}`:          {"ls", "[ab].txt", "*", "*.txt"},
+		`ls $x* ${x}.tx?`:                     {"ls", "[x].txt", "[x].txt"},
+		`ls $c*`:                              {"ls", "[ab]*"},
+		`ls ${u:-[ab].txt} ${g:+b*}`:          {"ls", "a.txt", "b.txt", "b.txt"},
+		`ls ${u:-$g} ${u:-"*.txt"} ${u:-$x*}`: {"ls", "*.txt", "*.txt", "[x].txt"},
+	} {
+		p, err := parseCommandLine(tmp, in, getenv, nil)
+		if err != nil || !slices.Equal(p.args, want) {
+			t.Errorf("%s: %q %v, want %q", in, p.args, err, want)
+		}
+	}
 	// "~" is the home directory alone or before "/", typed as it is.
 	env["TILDE"] = "~"
 	for in, want := range map[string][]string{

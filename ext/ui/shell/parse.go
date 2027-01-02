@@ -1017,8 +1017,9 @@ func redirectPath(cwd string, tok token, lookup func(string) (string, bool), sub
 // it matches when it has an unquoted "*", "?" or "[" (a quoted or escaped
 // one is that character). The output of a command substitution is in it,
 // as its characters (no glob); out of quotes, split into words at its
-// spaces, tabs and new lines, as a shell does.  A variable is not split, as
-// in zsh. What is empty out of quotes is no word ("$(true)", "$EMPTY").
+// spaces, tabs and new lines, as a shell does.  The value of a variable is
+// its characters too, and is not split, as in zsh. What is empty out of
+// quotes is no word ("$(true)", "$EMPTY").
 func expandArg(cwd string, t token, lookup func(string) (string, bool), subst substFunc) ([]string, error) {
 	// cur is the word being made, with its pattern: its characters of
 	// globs that are not quoted written as globs; started: it has
@@ -1042,7 +1043,7 @@ func expandArg(cwd string, t token, lookup func(string) (string, bool), subst su
 			quoted := s.quote != quoteNone
 			started = started || quoted
 			for _, p := range ps {
-				cur.add(p.text, !quoted && !p.literal && strings.ContainsAny(p.text, "*?["))
+				cur.add(p.text, !quoted && !p.literal && !p.value)
 				started = started || p.quoted || p.text != ""
 			}
 			continue
@@ -1073,12 +1074,15 @@ func expandArg(cwd string, t token, lookup func(string) (string, bool), subst su
 			}
 			continue
 		}
-		text := s.text
+		ps := []piece{{text: s.text}}
 		if s.quote != quoteSingle {
-			text = expandVariables(text, lookup)
+			ps = variablePieces(s.text, lookup)
 		}
-		cur.add(text, s.quote == quoteNone && strings.ContainsAny(text, "*?["))
-		started = started || s.quote != quoteNone || text != ""
+		started = started || s.quote != quoteNone
+		for _, p := range ps {
+			cur.add(p.text, s.quote == quoteNone && !p.value)
+			started = started || p.text != ""
+		}
 	}
 	if !started {
 		words = words[:len(words)-1]
@@ -1108,7 +1112,7 @@ type globWord struct {
 // add adds text to w; glob: its characters of globs are globs.
 func (w *globWord) add(text string, glob bool) {
 	w.text.WriteString(text)
-	if glob {
+	if glob && strings.ContainsAny(text, "*?[") {
 		w.glob = true
 		// ("[!a]" is "[^a]" for filepath.Glob.)
 		w.pattern.WriteString(strings.ReplaceAll(text, "[!", "[^"))
@@ -1231,7 +1235,23 @@ var varName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // expandVariables expands $VAR, ${VAR} and $?; invalid ones stay as they are.
 func expandVariables(text string, lookup func(string) (string, bool)) string {
+	return joinPieces(variablePieces(text, lookup))
+}
+
+// variablePieces is expandVariables, the values apart from the text.
+func variablePieces(text string, lookup func(string) (string, bool)) []piece {
+	var ps []piece
 	var out strings.Builder
+	flush := func() {
+		if out.Len() > 0 {
+			ps = append(ps, piece{text: out.String()})
+			out.Reset()
+		}
+	}
+	value := func(v string) {
+		flush()
+		ps = append(ps, piece{text: v, value: true})
+	}
 	for i := 0; i < len(text); i++ {
 		c := text[i]
 		if c != '$' || i+1 >= len(text) {
@@ -1241,7 +1261,7 @@ func expandVariables(text string, lookup func(string) (string, bool)) string {
 		if text[i+1] == '?' {
 			// (Without one, not in a command line that runs, it is itself.)
 			if v, ok := lookup("?"); ok {
-				out.WriteString(v)
+				value(v)
 				i++
 				continue
 			}
@@ -1258,7 +1278,7 @@ func expandVariables(text string, lookup func(string) (string, bool)) string {
 				out.WriteString(text[i : end+1])
 			} else {
 				v, _ := lookup(name)
-				out.WriteString(v)
+				value(v)
 			}
 			i = end
 			continue
@@ -1273,10 +1293,11 @@ func expandVariables(text string, lookup func(string) (string, bool)) string {
 		}
 		name := resolveVariableName(text[i+1:end], lookup)
 		v, _ := lookup(name)
-		out.WriteString(v)
+		value(v)
 		i += len(name)
 	}
-	return out.String()
+	flush()
+	return ps
 }
 
 // resolveVariableName prefers the whole name, but falls back from

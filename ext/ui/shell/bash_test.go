@@ -56,6 +56,8 @@ var bashLines = []struct {
 	{"x=; printf '[%s]' a $x b \"$x\" c", "[a][b][][c]", nil},
 	{"x='a b'; printf '[%s]' $x", "[a][b]", new("[a b]")},
 	{"x='a b'; printf '[%s]' \"$x\"", "[a b]", nil},
+	{"x='*.txt'; printf '[%s]' $x ${y:-$x}", "[a.txt][b.txt][a.txt][b.txt]", new("[*.txt][*.txt]")},
+	{"x=a; printf '[%s]' $x* ${y:-*.txt} \"$x*\"", "[a.txt][a.txt][b.txt][a*]", nil},
 	{"x=1; x=2 sh -c 'echo $x'; echo $x", "2\n1", nil},
 	{"x=1; x=2 echo $x", "1", new("2")},
 	{"for f in *.txt; do mv $f ${f%.txt}.md; done; cat a.md b.md", "A\nB", nil},

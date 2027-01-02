@@ -25,6 +25,7 @@ func TestParam(t *testing.T) {
 		`"${x##*/}.bak" ${x%.zip} ${x#/a}`:                 {"c.tar.gz.bak", "/a/b/c.tar.gz", "/b/c.tar.gz"},
 		`"${h#'he'}" "${h#"he"}" ${h#h?} ${h#[a-h]}`:       {"llo", "llo", "llo", "ello"},
 		`${h#[!h]} ${h%[[:lower:]]} ${h#$p} ${h##$p}x`:     {"hello", "hell", "hello", "x"},
+		`${h#[$h]} ${h#[${h}x]} ${h#"["$h]}`:               {"ello", "ello", "hello"},
 		`${h#"$p"} ${h#\*}`:                                {"hello", "hello"},
 		"${m/X/-} ${m//X/-} ${m/#a/Z} ${m/%c/Z} ${m/X}":    {"a-bXc", "a-b-c", "ZXbXc", "aXbXZ", "abXc"},
 		`${m//X} ${m//[XY]/'/ '} ${x//\//:} ${m/b*/}`:      {"abc", "a/ b/ c", ":a:b:c.tar.gz", "aX"},
