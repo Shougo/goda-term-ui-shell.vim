@@ -131,11 +131,17 @@ func lexScript(s string) ([]scriptToken, error) {
 }
 
 // scriptWordEnd is the end of the word at i of s: its quotes, escapes and
-// substitutions are in it ("&" alone, "<" and ">" too).
+// substitutions are in it ("<" and ">" too).  What is not supported in it is
+// an error (errUnsupported).
 func scriptWordEnd(s string, i int) (int, error) {
 	j := i
 	for j < len(s) {
 		c := s[j]
+		if substAt(s, j) == 0 {
+			if err := checkWordByte(s, i, j); err != nil {
+				return 0, err
+			}
+		}
 		switch {
 		case c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '|' ||
 			strings.HasPrefix(s[j:], "&&"):
@@ -156,6 +162,9 @@ func scriptWordEnd(s string, i int) (int, error) {
 				}
 				return 0, errUnclosedQuote
 			}
+			if err := checkQuoted(s[j+1 : k]); err != nil {
+				return 0, err
+			}
 			j = k + 1
 		case c == '$' || c == '`':
 			k := substAt(s, j)
@@ -165,6 +174,9 @@ func scriptWordEnd(s string, i int) (int, error) {
 			case k == 0:
 				j++
 			default:
+				if err := checkSubst(s[j:k]); err != nil {
+					return 0, err
+				}
 				j = k
 			}
 		default:
@@ -174,7 +186,8 @@ func scriptWordEnd(s string, i int) (int, error) {
 	return min(j, len(s)), nil
 }
 
-// parseScript parses the command line s: errIncomplete when it goes on.
+// parseScript parses the command line s: errIncomplete when it goes on,
+// errUnsupported when a part of it is not supported.
 func parseScript(s string) (*listNode, error) {
 	toks, err := lexScript(s)
 	if err != nil {
@@ -333,10 +346,18 @@ func (p *scriptParser) command(ends []string) (scriptNode, error) {
 // piped after it.
 func (p *scriptParser) simple(ends []string) (scriptNode, error) {
 	var words []string
+	// start: the next word is that of a command (after "time" too).
+	start := true
 	for {
 		t := p.peek()
 		switch {
 		case t.kind == tokWord:
+			if start {
+				if err := checkCommandWord(t.text); err != nil {
+					return nil, err
+				}
+				start = t.text == "time"
+			}
 			// A reserved word ends it where it ends a list ("a; done" is
 			// read as "a" and "done" by list: here only after ";").
 			words = append(words, t.text)
@@ -345,6 +366,7 @@ func (p *scriptParser) simple(ends []string) (scriptNode, error) {
 		case t.kind == tokOp && t.text == "|":
 			p.next()
 			words = append(words, "|")
+			start = true
 			p.newlines(false)
 			switch n := p.peek(); {
 			case n.kind == tokEOF:

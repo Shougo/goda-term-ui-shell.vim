@@ -339,6 +339,12 @@ function! s:shell() abort
     call goda_term#ui#do_action('send', #{str: 'no-such-command-x'})
     call s:check('not executable', s:errmsgs() =~# 'not an executable', v:true)
 
+    " What is not supported is refused before any of its line runs.
+    let lnum = line('$')
+    call goda_term#ui#do_action('send', #{str: 'echo before; (echo in; echo out)'})
+    call s:check('not supported', [s:errmsgs() =~# 'a subshell .*: not supported', getline(lnum + 1, '$')],
+          \ [1, ['| user', '% ']])
+
     " The builtin cd.
     call goda_term#ui#do_action('send', #{str: 'cd ' . dir})
     call s:check('cd', [getcwd(), t:goda_term_ui_last_directory], [dir, dir])

@@ -61,7 +61,7 @@ func TestParseScript(t *testing.T) {
 		"a &&\n b\n\n c # x\n":            "[a] && [b]; [c]",
 		"a |\n b":                         "[a | b]",
 		"a&&b;c":                          "[a] && [b]; [c]",
-		"a & b 2>&1":                      "[a & b 2>&1]",
+		"a x&b 2>&1":                      "[a x&b 2>&1]",
 		`echo "a;b" $(c; d) x\;y`:         `[echo "a;b" $(c; d) x\;y]`,
 		"# only a comment":                "",
 		"! a":                             "! [a]",

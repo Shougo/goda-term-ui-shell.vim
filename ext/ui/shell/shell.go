@@ -9,6 +9,7 @@ package shell
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -492,6 +493,17 @@ func (t *instance) expandDirectory(ctx context.Context, h sdk.Host, path string)
 	return ""
 }
 
+// isDirectoryLine is whether line, as it is, is a directory that
+// expandDirectory takes.
+func (t *instance) isDirectoryLine(line string) bool {
+	if filepath.IsAbs(line) {
+		return isDir(line)
+	}
+	_, cwd, _ := t.get()
+	return (strings.HasPrefix(line, "./") || strings.HasPrefix(line, "..") || strings.HasSuffix(line, "/")) &&
+		isDir(filepath.Join(cwd, line))
+}
+
 // execute runs commandLine (or types it in the command running). Its
 // commands run out of the action, which waits only until the first one
 // starts.
@@ -512,6 +524,10 @@ func (t *instance) execute(ctx context.Context, h sdk.Host, a term.Args, p Param
 		return nil
 	}
 	script, err := parseScript(commandLine)
+	if errors.Is(err, errUnsupported) && t.isDirectoryLine(commandLine) {
+		// "cd" to it, whatever its name has ("./Program Files (x86)").
+		script, err = &listNode{items: []*andOrNode{{pipes: []*pipeNode{{cmd: &simpleNode{commandLine}}}}}}, nil
+	}
 	if err != nil || len(script.items) == 0 {
 		if err != nil {
 			printError(ctx, h, err.Error())
@@ -592,6 +608,9 @@ func (t *instance) parse(cwd string, p Params, line string, lookup map[string]st
 		// the words and the redirections (after its own) to its last. (The
 		// words are expanded already: not parsed again, not to run the
 		// output of a substitution.)
+		if _, err := parseScript(alias); errors.Is(err, errUnsupported) {
+			return nil, err
+		}
 		as, err := parsePipeline(cwd, alias, getenv, subst)
 		if err != nil {
 			return nil, err

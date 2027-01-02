@@ -142,9 +142,26 @@ makes "executeLine" go to a new line, as a quote not closed.  The exit
 code of a command tested (in the condition of "if", "while" or "until", or
 after "!") is not printed when it fails.  "terminate" (<C-c>) ends the
 loop, with the commands after it.
-Not supported: "case", functions, "for" without "in", redirections and
-pipes of a compound command ("done > log", "done | sort"), and "&" (a
-command in the background).
+Not supported: "for" without "in", redirections and pipes of a compound
+command ("done > log", "done | sort"), and |goda-term-ui-shell-unsupported|.
+
+					*goda-term-ui-shell-unsupported*
+A command line with what a shell has and this one has not is an error, and
+none of its commands runs (nor those before it):
+	( {list} )		A subshell.
+	{command} &		A command in the background.
+	&> {file}, |&		(Use "> {file} 2>&1" and "2>&1 |".)
+	<< {word}, <<< {word}	A here-document, a here-string.
+	<( {list} ), >( {list} )
+	[[ ... ]]		(Use "[ ... ]".)
+	(( ... ))		(Use "$(( ... ))".)
+	case, select, coproc, functions
+	{name}=( ... )		An array.
+	${ ... }		But "${NAME}": "${NAME:-word}", "${NAME%.txt}".
+	$'...', $"..."
+In single quotes or after a backslash they are characters, as in a shell;
+so are, in a word, a "&" and a "(...)" without spaces
+("http://host/?a=1&b=2", "file(1).txt").
 
 A line of assignments alone ("s=.bak") sets variables of the shell: those
 of the next commands and command lines, as $s, not in the environment of

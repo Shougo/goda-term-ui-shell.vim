@@ -117,8 +117,12 @@ var (
 // compound command is not ended.
 func incomplete(input string) bool {
 	// A compound command not ended ("for ...; do" without "done").
-	if _, err := parseScript(input); errors.Is(err, errIncomplete) {
+	switch _, err := parseScript(input); {
+	case errors.Is(err, errIncomplete):
 		return true
+	case errors.Is(err, errUnsupported):
+		// Refused now: not after the lines to come.
+		return false
 	}
 	items, open, err := scanList(input)
 	if err != nil {
