@@ -517,24 +517,33 @@ func TestPBTCommandLineSpans(t *testing.T) {
 	})
 }
 
-// The split of any command line does not panic, and its commands are out
-// of what was typed (only less).
-func TestPBTSplitList(t *testing.T) {
+// Any command line is read, as the same script with a comment after it, and
+// its simple commands are read again when they run.
+func TestPBTParseScript(t *testing.T) {
+	dir := t.TempDir()
+	getenv := func(string) (string, bool) { return "", false }
 	pbt.Check(t, func(t *pbt.T) {
 		line := commandLine().Draw(t, "line")
-		items, err := splitList(line)
+		incomplete(line)
+		l, err := parseScript(line)
 		if err != nil {
 			return
 		}
-		n := 0
-		for _, it := range items {
-			n += len(it.line)
-			if !utf8.ValidString(it.line) && utf8.ValidString(line) {
-				t.Fatalf("%q: %q is not UTF-8", line, it.line)
+		got := dumpScript(l)
+		if !utf8.ValidString(got) && utf8.ValidString(line) {
+			t.Fatalf("%q: %q is not UTF-8", line, got)
+		}
+		if l, err := parseScript(line + "\n# it's (a"); !strings.HasSuffix(line, `\`) && (err != nil || dumpScript(l) != got) {
+			t.Fatalf("%q with a comment: %v %v, want %s", line, l, err, got)
+		}
+		for _, ao := range l.items {
+			for _, p := range ao.pipes {
+				if n, ok := p.cmd.(*simpleNode); ok {
+					if _, err := parsePipeline(dir, n.line, getenv, noSubst); errors.Is(err, errSeveralLines) || unclosed(err) {
+						t.Fatalf("%q: %q: %v", line, n.line, err)
+					}
+				}
 			}
 		}
-		if n > len(line) {
-			t.Fatalf("%q: commands %q are longer", line, items)
-		}
-	})
+	}, pbt.Checks(2000))
 }

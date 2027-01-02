@@ -2,9 +2,7 @@ package shell
 
 import (
 	"context"
-	"strings"
 
-	"github.com/Shougo/goda-term.vim/term"
 	"github.com/Shougo/goda.vim/sdk"
 )
 
@@ -61,45 +59,21 @@ type BuiltinResult struct {
 	Code int
 }
 
-// runUserBuiltin runs the builtin b of the user as name: its output, its
-// exit code. Its error is printed, as one of its Errors (exit code 1).
-func (t *instance) runUserBuiltin(ctx context.Context, h sdk.Host, b Builtin, name string, args []string) ([]string, int) {
-	bufnr, cwd, _ := t.get()
-	r, err := b(ctx, h, BuiltinArgs{Name: name, Args: args, Cwd: cwd, Bufnr: bufnr})
-	for _, e := range r.Errors {
-		printError(ctx, h, e)
-	}
-	if err != nil {
-		printError(ctx, h, name+": "+err.Error())
-		if r.Code == 0 {
-			r.Code = 1
-		}
-	}
-	return r.Output, r.Code
-}
-
-// userBuiltin is the builtin of the shell of the builtin b of the user:
-// its output goes to the buffer.
+// userBuiltin is the builtin of the shell of the builtin b of the user. Its
+// error is printed, as one of its Errors (exit code 1).
 func (t *instance) userBuiltin(name string, b Builtin) builtin {
-	return func(ctx context.Context, h sdk.Host, _ term.Args, _ Params, args []string) (int, bool, error) {
-		out, code := t.runUserBuiltin(ctx, h, b, name, args)
-		if len(out) == 0 {
-			return code, false, nil
-		}
+	return func(ctx context.Context, in *interp, args []string) (int, bool, error) {
 		bufnr, _, _ := t.get()
-		// (A line of several lines, each.)
-		_, err := h.Call(ctx, "goda_term#ui#shell#_append", bufnr,
-			strings.Split(strings.Join(out, "\n"), "\n"))
-		return code, false, err
+		r, err := b(ctx, in.h, BuiltinArgs{Name: name, Args: args, Cwd: in.cwd(), Bufnr: bufnr})
+		for _, e := range r.Errors {
+			in.printError(e)
+		}
+		if err != nil {
+			in.printError(name + ": " + err.Error())
+			if r.Code == 0 {
+				r.Code = 1
+			}
+		}
+		return r.Code, false, in.print(ctx, r.Output)
 	}
-}
-
-// substUserBuiltin is the output of the builtin b of the user in $(...)
-// and its exit code.
-func (t *instance) substUserBuiltin(ctx context.Context, h sdk.Host, b Builtin, name string, args []string) (string, int) {
-	out, code := t.runUserBuiltin(ctx, h, b, name, args)
-	if len(out) == 0 {
-		return "", code
-	}
-	return strings.Join(out, "\n") + "\n", code
 }

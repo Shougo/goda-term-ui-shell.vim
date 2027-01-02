@@ -49,6 +49,18 @@ func dumpNode(n scriptNode) string {
 			fmt.Fprintf(&b, "else {%s}", dumpScript(n.els))
 		}
 		return strings.TrimSpace(b.String())
+	case *subshellNode:
+		return "({" + dumpScript(n.body) + "})"
+	case *pipelineNode:
+		parts := make([]string, len(n.parts))
+		for i, p := range n.parts {
+			parts[i] = dumpNode(p)
+		}
+		return strings.Join(parts, " | ")
+	case *redirectNode:
+		return "<" + dumpNode(n.cmd) + " " + n.redirs + ">"
+	case *timeNode:
+		return "time " + dumpNode(n.cmd)
 	}
 	return "?"
 }
@@ -74,6 +86,24 @@ func TestParseScript(t *testing.T) {
 		"if a; then b; elif c; then d; else e; fi":            "if {[a]} {[b]} if {[c]} {[d]} else {[e]}",
 		"if ! a; then :; fi":                                  "if {! [a]} {[:]}",
 		"for i in 1 2; do for j in 3; do break 2; done; done": `for i in ["1" "2"] {for j in ["3"] {[break 2]}}`,
+		"(a; b) && c":                       "({[a]; [b]}) && [c]",
+		"(a|b)|c":                           "({[a | b]}) | [c]",
+		"( (a) )":                           "({({[a]})})",
+		"a | { b; } | c | d":                "[a] | {[b]} | [c | d]",
+		"a |& b; { a; } |& b":               "[a 2>&1 | b]; <{[a]} 2>&1> | [b]",
+		"a |& while b; do c; done":          "[a 2>&1] | while {[b]} {[c]}",
+		"for i in a; do b; done >f 2> g |c": `<for i in ["a"] {[b]} >f 2> g> | [c]`,
+		"{ a; } &> f; if b; then c; fi<d":   "<{[a]} &> f>; <if {[b]} {[c]} <d>",
+		"{ (a) }":                           "{({[a]})}",
+		"time (a) | b; time a":              "time ({[a]}) | [b]; [time a]",
+		"(echo f(1).txt)":                   "({[echo f(1).txt]})",
+		"echo :) f(1)":                      "[echo :) f(1)]",
+		"a <<E | b\n$x \"q\" \\d \\$y `e \"f\"`\nE\nc": "[a <<=\"$x \\\"q\\\" \\\\d \\$y `e \"f\"`\n\" | b]; [c]",
+		"a <<'E'\nit's $x\nE":                          `[a <<='it'\''s $x` + "\n']",
+		"a <<-E <<F\n\tb\n\tE\n\tc\nF":                 "[a <<=\"b\n\" <<=\"\tc\n\"]",
+		"a<<E\nE":                                      `[a <<=""]`,
+		"(a <<E)\nb\nE\nc":                             "({[a <<=\"b\n\"]}); [c]",
+		"while a; do b; done <<E\nc\nE":                "<while {[a]} {[b]} <<=\"c\n\">",
 		// The example of the issue.
 		"s=.bak\nfor n in emacs fish; do\n  d=~/.config/$n\n  [ -L \"$d\" ] && rm \"$d\" && mv \"$d$s\" \"$d\" && echo \"restored: $d\"\ndone": `[s=.bak]; for n in ["emacs" "fish"] {[d=~/.config/$n]; [[ -L "$d" ]] && [rm "$d"] && [mv "$d$s" "$d"] && [echo "restored: $d"]}`,
 	} {
@@ -92,7 +122,8 @@ func TestParseScriptErrors(t *testing.T) {
 	for _, in := range []string{
 		"a &&", "a ||", "a |", "a &&\n", "for", "for i", "for i in a", "for i in a;", "for i in a; do",
 		"for i in a; do b", "while a", "while a; do", "if a", "if a; then", "if a; then b; else", "{ a",
-		"if a; then b; elif c",
+		"if a; then b; elif c", "(a", "(a;", "(a) |", "a | (b", "{ a; } |", "a <<E", "a <<E\nb", "a <<E | c\nb\n E", "a <<E <<F\nE\n",
+		"(a <<E\nE",
 	} {
 		if _, err := parseScript(in); !errors.Is(err, errIncomplete) {
 			t.Errorf("parseScript(%q): %v, want errIncomplete", in, err)
@@ -101,10 +132,16 @@ func TestParseScriptErrors(t *testing.T) {
 			t.Errorf("incomplete(%q): false", in)
 		}
 	}
+	for _, in := range []string{"a $(b <<E\n)", "a $(b <<E\n')\nE\n"} {
+		if !incomplete(in) {
+			t.Errorf("incomplete(%q): false", in)
+		}
+	}
 	// Syntax errors.
 	for _, in := range []string{
 		"done", "a; fi", "then", "for 1 in a; do b; done", "for i; do b; done", "for i in a b do c; done",
-		"while a; b; done", "if a; fi", "{ a; } b", "{ a; } | b", "a | for i in b; do c; done",
+		"while a; b; done", "if a; fi", "{ a; } b", "()", "( )", "(a) b", "(a) (b)", "{ a; } > f b", "{ a; } >", "a | done",
+		"(a; done)", "if (a) then b; fi )", "a <<", "a << | b",
 	} {
 		if _, err := parseScript(in); err == nil || errors.Is(err, errIncomplete) {
 			t.Errorf("parseScript(%q): %v, want an error", in, err)

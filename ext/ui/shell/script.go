@@ -3,15 +3,17 @@ package shell
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 )
 
 // The command line as a script: its commands one after another (";", a
 // new line), "&&" and "||", "!", and the compound commands of a shell:
-// for, while, until, if and { list; }. Its simple commands (with their
-// pipes) are kept as their text, parsed when they run (parsePipeline):
-// the variables are those of then.
+// for, while, until, if, { list; } and ( list ), with their redirections
+// and pipes. Its simple commands (with their pipes) are kept as their text,
+// parsed when they run (parsePipeline): the variables are those of then.
 
 // errIncomplete: the script goes on in the next line (a compound command
 // not ended, an operator at its end).
@@ -40,6 +42,19 @@ type pipeNode struct {
 // with spaces.
 type simpleNode struct{ line string }
 
+// pipelineNode is a pipe with a compound command: its parts, compound
+// commands or simple ones (with the pipes between them).
+type pipelineNode struct{ parts []scriptNode }
+
+// redirectNode is a compound command with its redirections, as typed.
+type redirectNode struct {
+	cmd    scriptNode
+	redirs string
+}
+
+// timeNode is "time" before a compound command (and what it is piped to).
+type timeNode struct{ cmd scriptNode }
+
 // forNode is "for name in words; do body; done".
 type forNode struct {
 	name  string
@@ -62,12 +77,20 @@ type ifNode struct {
 // groupNode is "{ body; }".
 type groupNode struct{ body *listNode }
 
+// subshellNode is "( body )".
+type subshellNode struct{ body *listNode }
+
 func (*listNode) scriptNode()   {}
 func (*simpleNode) scriptNode() {}
 func (*forNode) scriptNode()    {}
 func (*whileNode) scriptNode()  {}
 func (*ifNode) scriptNode()     {}
 func (*groupNode) scriptNode()  {}
+
+func (*subshellNode) scriptNode() {}
+func (*pipelineNode) scriptNode() {}
+func (*redirectNode) scriptNode() {}
+func (*timeNode) scriptNode()     {}
 
 // The kinds of a token of a script.
 const (
@@ -89,9 +112,14 @@ var reserved = map[string]bool{
 	"fi": true, "do": true, "done": true, "{": true, "}": true, "!": true, "in": true,
 }
 
-// lexScript is the tokens of s.
-func lexScript(s string) ([]scriptToken, error) {
-	var toks []scriptToken
+// lexScript is the tokens of s, and whether it ends with a backslash (the
+// line goes on). A here-document is a word of its command, its text quoted
+// (hereDoc.word).
+func lexScript(s string) (toks []scriptToken, trailing bool, err error) {
+	// depth is how many "(" are open; docs are the here-documents whose text
+	// is after the line, at their tokens.
+	depth := 0
+	docs := map[int]hereDoc{}
 	for i := 0; ; {
 		// Blanks, and backslashes at the end of lines.
 		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || strings.HasPrefix(s[i:], "\\\n")) {
@@ -101,9 +129,16 @@ func lexScript(s string) ([]scriptToken, error) {
 			i++
 		}
 		if i >= len(s) {
-			return append(toks, scriptToken{kind: tokEOF}), nil
+			if len(docs) > 0 {
+				return nil, false, errIncomplete
+			}
+			return append(toks, scriptToken{kind: tokEOF}), trailing, nil
 		}
 		c := s[i]
+		op := func(n int) {
+			toks = append(toks, scriptToken{tokOp, s[i : i+n]})
+			i += n
+		}
 		switch {
 		case c == '#':
 			// A comment, to the end of the line.
@@ -113,16 +148,47 @@ func lexScript(s string) ([]scriptToken, error) {
 		case c == '\n':
 			toks = append(toks, scriptToken{tokNewline, "\n"})
 			i++
-		case strings.HasPrefix(s[i:], "&&") || strings.HasPrefix(s[i:], "||") || strings.HasPrefix(s[i:], ";;"):
-			toks = append(toks, scriptToken{tokOp, s[i : i+2]})
-			i += 2
+			for _, k := range slices.Sorted(maps.Keys(docs)) {
+				d := docs[k]
+				text, n := d.text(s[i:])
+				if n < 0 {
+					return nil, false, errIncomplete
+				}
+				toks[k].text = d.word(text)
+				i += n
+			}
+			clear(docs)
+		case strings.HasPrefix(s[i:], "&&") || strings.HasPrefix(s[i:], "||") ||
+			strings.HasPrefix(s[i:], ";;") || strings.HasPrefix(s[i:], "|&"):
+			op(2)
 		case c == ';' || c == '|':
-			toks = append(toks, scriptToken{tokOp, s[i : i+1]})
-			i++
+			op(1)
+		case strings.HasPrefix(s[i:], "(("):
+			return nil, false, unsupported(`"(( ))" (use "$(( ))")`)
+		case c == '(':
+			depth++
+			op(1)
+		case c == ')' && depth > 0:
+			depth--
+			op(1)
 		default:
-			end, err := scriptWordEnd(s, i)
+			if d, n := hereDocAt(s, i); n > 0 {
+				docs[len(toks)] = d
+				toks = append(toks, scriptToken{tokWord, s[i : i+n]})
+				i += n
+				continue
+			} else if strings.HasPrefix(s[i:], "<<") && !strings.HasPrefix(s[i:], "<<<") {
+				return nil, false, fmt.Errorf("%w %q", errNoFile, "<<")
+			}
+			end, err := scriptWordEnd(s, i, depth > 0)
 			if err != nil {
-				return nil, err
+				return nil, false, err
+			}
+			trailing = end > len(s)
+			end = min(end, len(s))
+			if k := strings.IndexAny(s[i:end], "<>&"); k > 0 && slices.Contains([]string{"fi", "done", "}"}, s[i:i+k]) {
+				// The redirections of a compound command ("done<f").
+				end = i + k
 			}
 			toks = append(toks, scriptToken{tokWord, s[i:end]})
 			i = end
@@ -131,9 +197,10 @@ func lexScript(s string) ([]scriptToken, error) {
 }
 
 // scriptWordEnd is the end of the word at i of s: its quotes, escapes and
-// substitutions are in it ("<" and ">" too).  What is not supported in it is
-// an error (errUnsupported).
-func scriptWordEnd(s string, i int) (int, error) {
+// substitutions are in it ("<" and ">" too); more than the length of s when
+// it ends with a backslash. A ")" ends it in parentheses (paren).  What is
+// not supported in it is an error (errUnsupported).
+func scriptWordEnd(s string, i int, paren bool) (int, error) {
 	j := i
 	for j < len(s) {
 		c := s[j]
@@ -143,9 +210,16 @@ func scriptWordEnd(s string, i int) (int, error) {
 			}
 		}
 		switch {
-		case c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '|' ||
+		case c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '|' || c == ')' && paren ||
 			strings.HasPrefix(s[j:], "&&"):
 			return j, nil
+		case strings.HasPrefix(s[j:], "<<<"):
+			j += 3
+		case strings.HasPrefix(s[j:], "<<"):
+			return j, nil
+		case c == '(':
+			// (Closed in the word.)
+			j += closedInWord(s[j:])
 		case c == '\\':
 			j += 2
 		case c == '\'':
@@ -159,6 +233,9 @@ func scriptWordEnd(s string, i int) (int, error) {
 			if k < 0 {
 				if strings.Contains(s[j+1:], "$(") {
 					return 0, errUnclosedSubst
+				}
+				if strings.Contains(s[j+1:], "`") {
+					return 0, errUnclosedBackquote
 				}
 				return 0, errUnclosedQuote
 			}
@@ -183,13 +260,13 @@ func scriptWordEnd(s string, i int) (int, error) {
 			j++
 		}
 	}
-	return min(j, len(s)), nil
+	return j, nil
 }
 
 // parseScript parses the command line s: errIncomplete when it goes on,
 // errUnsupported when a part of it is not supported.
 func parseScript(s string) (*listNode, error) {
-	toks, err := lexScript(s)
+	toks, _, err := lexScript(s)
 	if err != nil {
 		return nil, err
 	}
@@ -223,6 +300,19 @@ func (p *scriptParser) next() scriptToken {
 // isWord: t is the word w, as typed (a reserved word quoted is none).
 func isWord(t scriptToken, w string) bool { return t.kind == tokWord && t.text == w }
 
+// isOp: t is the operator op.
+func isOp(t scriptToken, op string) bool { return t.kind == tokOp && t.text == op }
+
+// endsList: t is one of ends, reserved words or ")".
+func endsList(t scriptToken, ends []string) bool {
+	return (t.kind == tokWord || isOp(t, ")")) && slices.Contains(ends, t.text)
+}
+
+// startsCompound: t starts a compound command.
+func startsCompound(t scriptToken) bool {
+	return isOp(t, "(") || t.kind == tokWord && slices.Contains([]string{"for", "while", "until", "if", "{"}, t.text)
+}
+
 // newlines skips the new lines (and ";" with semi).
 func (p *scriptParser) newlines(semi bool) {
 	for t := p.peek(); t.kind == tokNewline || semi && t.kind == tokOp && t.text == ";"; t = p.peek() {
@@ -243,10 +333,13 @@ func (p *scriptParser) list(ends []string) (*listNode, error) {
 			}
 			return l, nil
 		}
-		if t.kind == tokWord && slices.Contains(ends, t.text) {
+		if endsList(t, ends) {
+			if t.kind == tokOp && len(l.items) == 0 {
+				return nil, fmt.Errorf("%w %q", errEmptyCommand, t.text)
+			}
 			return l, nil
 		}
-		if t.kind == tokOp {
+		if t.kind == tokOp && t.text != "(" {
 			return nil, fmt.Errorf("%w %q", errEmptyCommand, t.text)
 		}
 		ao, err := p.andOr(ends)
@@ -257,7 +350,7 @@ func (p *scriptParser) list(ends []string) (*listNode, error) {
 		switch t := p.peek(); {
 		case t.kind == tokOp && t.text == ";", t.kind == tokNewline:
 			p.next()
-		case t.kind == tokEOF, t.kind == tokWord && slices.Contains(ends, t.text):
+		case t.kind == tokEOF, endsList(t, ends):
 		default:
 			return nil, fmt.Errorf("syntax error near %q", t.text)
 		}
@@ -291,25 +384,61 @@ func (p *scriptParser) pipe(ends []string) (*pipeNode, error) {
 		p.next()
 		pn.neg = true
 	}
-	cmd, err := p.command(ends)
-	if err != nil {
-		return nil, err
+	timed := false
+	if isWord(p.peek(), "time") && startsCompound(p.toks[p.i+1]) {
+		p.next()
+		timed = true
 	}
-	pn.cmd = cmd
+	var parts []scriptNode
+	for {
+		cmd, err := p.command(ends)
+		if err != nil {
+			return nil, err
+		}
+		t := p.peek()
+		if isOp(t, "|&") {
+			// (Of a compound command: simple has made it a "|".)
+			cmd = &redirectNode{cmd, "2>&1"}
+		}
+		parts = append(parts, cmd)
+		if !isOp(t, "|") && !isOp(t, "|&") {
+			break
+		}
+		p.next()
+		p.newlines(false)
+	}
+	if len(parts) == 1 {
+		pn.cmd = parts[0]
+	} else {
+		pn.cmd = &pipelineNode{parts}
+	}
+	if timed {
+		pn.cmd = &timeNode{pn.cmd}
+	}
 	return pn, nil
 }
 
-// command reads a compound command, or a simple one (with its pipes).
+// command reads a compound command with its redirections, or a simple one
+// (with the simple ones it is piped to).
 func (p *scriptParser) command(ends []string) (scriptNode, error) {
 	t := p.peek()
 	if t.kind == tokEOF {
 		return nil, errIncomplete
 	}
-	if t.kind != tokWord {
+	if t.kind != tokWord && !isOp(t, "(") {
 		return nil, fmt.Errorf("%w %q", errEmptyCommand, t.text)
 	}
 	var n scriptNode
 	var err error
+	// group reads the list to its end.
+	group := func(end string) *listNode {
+		p.next()
+		var body *listNode
+		if body, err = p.list([]string{end}); err == nil {
+			p.next()
+		}
+		return body
+	}
 	switch t.text {
 	case "for":
 		n, err = p.forCmd()
@@ -318,33 +447,56 @@ func (p *scriptParser) command(ends []string) (scriptNode, error) {
 	case "if":
 		n, err = p.ifCmd()
 	case "{":
-		p.next()
-		var body *listNode
-		if body, err = p.list([]string{"}"}); err == nil {
-			p.next()
-			n = &groupNode{body}
-		}
+		n = &groupNode{group("}")}
+	case "(":
+		n = &subshellNode{group(")")}
 	case "then", "elif", "else", "fi", "do", "done", "}", "in", "!":
 		return nil, fmt.Errorf("syntax error near %q", t.text)
 	default:
-		return p.simple(ends)
+		return p.simple()
 	}
 	if err != nil {
 		return nil, err
 	}
-	// What can be after a compound command.
-	switch t := p.peek(); {
-	case t.kind == tokWord && !slices.Contains(ends, t.text):
-		return nil, fmt.Errorf("%q after a compound command (its redirections are not supported)", t.text)
-	case isWord(t, "|") || t.kind == tokOp && t.text == "|":
-		return nil, errors.New("a compound command cannot be in a pipe")
+	redirs, err := p.redirections()
+	if err != nil {
+		return nil, err
+	}
+	if redirs != "" {
+		n = &redirectNode{n, redirs}
+	}
+	if t := p.peek(); t.kind == tokWord && !endsList(t, ends) || isOp(t, "(") {
+		return nil, fmt.Errorf("%q after a compound command", t.text)
 	}
 	return n, nil
 }
 
-// simple reads the words of a simple command, and those of the commands
-// piped after it.
-func (p *scriptParser) simple(ends []string) (scriptNode, error) {
+var (
+	// redirectWord is the start of a word that is a redirection,
+	// redirectAlone one whose file is the next word.
+	redirectWord  = regexp.MustCompile(`^([0-9]?[<>]|&>)`)
+	redirectAlone = regexp.MustCompile(`^([0-9]?(<|>|>>|<<<)|&>>?)$`)
+)
+
+// redirections reads those after a compound command, as typed.
+func (p *scriptParser) redirections() (string, error) {
+	var words []string
+	for t := p.peek(); t.kind == tokWord && redirectWord.MatchString(t.text); t = p.peek() {
+		words = append(words, p.next().text)
+		if !redirectAlone.MatchString(t.text) {
+			continue
+		}
+		if p.peek().kind != tokWord {
+			return "", fmt.Errorf("%w %q", errNoFile, t.text)
+		}
+		words = append(words, p.next().text)
+	}
+	return strings.Join(words, " "), nil
+}
+
+// simple reads the words of a simple command, and those of the simple
+// commands piped after it.
+func (p *scriptParser) simple() (scriptNode, error) {
 	var words []string
 	// start: the next word is that of a command (after "time" too).
 	start := true
@@ -363,21 +515,35 @@ func (p *scriptParser) simple(ends []string) (scriptNode, error) {
 			words = append(words, t.text)
 			p.next()
 			continue
-		case t.kind == tokOp && t.text == "|":
+		case isOp(t, "("):
+			if len(words) == 1 && isOp(p.toks[p.i+1], ")") {
+				return nil, unsupported("a function")
+			}
+			return nil, unsupported(`"(" in the words of a command`)
+		case isOp(t, "|") || isOp(t, "|&"):
+			if t.text == "|&" {
+				words = append(words, "2>&1")
+				p.toks[p.i].text = "|"
+			}
+			at := p.i
 			p.next()
-			words = append(words, "|")
-			start = true
 			p.newlines(false)
 			switch n := p.peek(); {
 			case n.kind == tokEOF:
 				return nil, errIncomplete
+			case startsCompound(n):
+				// (pipe goes on with it.)
+				p.i = at
+				return &simpleNode{strings.Join(words, " ")}, nil
 			case n.kind == tokWord && reserved[n.text] && n.text != "!" && n.text != "in":
-				return nil, errors.New("a compound command cannot be in a pipe")
+				return nil, fmt.Errorf("syntax error near %q", n.text)
 			case n.kind != tokWord:
 				return nil, errEmptyStage
 			}
+			words = append(words, "|")
+			start = true
 			continue
-		case t.kind == tokOp && t.text == ";;":
+		case isOp(t, ";;"):
 			return nil, errors.New(`";;" (case) is not supported`)
 		}
 		return &simpleNode{strings.Join(words, " ")}, nil

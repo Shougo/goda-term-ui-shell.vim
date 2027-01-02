@@ -4,13 +4,15 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/Shougo/goda-term.vim/term"
 )
 
 // fakeSubst is the output of the commands of outputs, and the commands run.
@@ -145,8 +147,9 @@ func TestSubstitutionExpand(t *testing.T) {
 	}
 }
 
-// runCaptured runs a pipe without a terminal: its output, its error.
-func TestRunCaptured(t *testing.T) {
+// capture runs a command line without a terminal: its output, its exit code,
+// its error as messages.
+func TestCapture(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX commands")
 	}
@@ -155,20 +158,15 @@ func TestRunCaptured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	getenv := func(string) (string, bool) { return "", false }
-	run := func(line string) (string, string, int, error) {
-		t.Helper()
-		stages, err := parsePipeline(cwd, line, getenv, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		paths := make([]string, len(stages))
-		for i, c := range stages {
-			if paths[i], err = exec.LookPath(c.args[0]); err != nil {
-				t.Skip(err)
-			}
-		}
-		return runCaptured(context.Background(), cwd, stages, paths, map[string]string{"PATH": os.Getenv("PATH")})
+	if err := os.Mkdir(filepath.Join(cwd, "d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := func(ctx context.Context) (*interp, *bashHost) {
+		h := &bashHost{}
+		inst := &instance{bufnr: 1, shellState: shellState{cwd: cwd}}
+		in := newInterp(inst, h, term.Args{}, DefaultParams(), map[string]string{"PATH": os.Getenv("PATH")})
+		in.ctx = ctx
+		return in, h
 	}
 	for _, tc := range []struct {
 		in, out, err string
@@ -176,7 +174,7 @@ func TestRunCaptured(t *testing.T) {
 	}{
 		{"printf 'a b\n'", "a b\n", "", 0},
 		{"printf 'x\ny\n' | tr a-z A-Z | sort -r", "Y\nX\n", "", 0},
-		{"sh -c 'echo out; echo err >&2'", "out\n", "err\n", 0},
+		{"sh -c 'echo out; echo err >&2'", "out\n", "err", 0},
 		{"sh -c 'echo err >&2' 2>&1", "err\n", "", 0},
 		{"A=1 sh -c 'echo $A; exit 3'", "1\n", "", 3},
 		{"pwd", cwd + "\n", "", 0},
@@ -185,35 +183,41 @@ func TestRunCaptured(t *testing.T) {
 		{"cat < file", "x", "", 0},
 		{"false | true", "", "", 0},
 		{"true | false", "", "", 1},
+		// Of several commands, in a subshell.
+		{"echo a; echo b", "a\nb\n", "", 0},
+		{"cd d && pwd", cwd + "/d\n", "", 0},
+		{"x=1; echo $x; false", "1\n", "", 1},
+		{"nothere || echo b", "b\n", "nothere is not an executable file", 0},
+		{"echo a; exit 4; echo b", "a\n", "", 4},
+		{"for i in a b; do echo $i; done | tr a-z A-Z", "A\nB\n", "", 0},
+		{"test a = b", "", "", 1},
+		{"type -t cd; type nothere", "builtin\n", "type: nothere: not found", 1},
 	} {
-		out, errOut, code, err := run(tc.in)
-		if err != nil || out != tc.out || errOut != tc.err || code != tc.code {
-			t.Errorf("%s: %q %q %d %v", tc.in, out, errOut, code, err)
+		in, h := start(t.Context())
+		out, code, err := in.capture(tc.in)
+		msg := strings.ReplaceAll(strings.Join(h.messages, "|"), errorPrefix, "")
+		if err != nil || out != tc.out || msg != tc.err || code != tc.code || in.cwd() != cwd || len(in.st.vars) > 0 {
+			t.Errorf("%s: %q %q %d %v", tc.in, out, msg, code, err)
 		}
 	}
 	// Stopped: its commands too, and those they started.
-	for _, in := range []string{"sleep 10", "sh -c 'sleep 10; echo no'", "sh -c 'sleep 10 & wait'", "sleep 10 | cat"} {
-		stages, err := parsePipeline(cwd, in, getenv, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		paths := make([]string, len(stages))
-		for i, c := range stages {
-			if paths[i], err = exec.LookPath(c.args[0]); err != nil {
-				t.Skip(err)
-			}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		start := time.Now()
-		out, _, _, err := runCaptured(ctx, cwd, stages, paths, map[string]string{"PATH": os.Getenv("PATH")})
+	for _, line := range []string{"sleep 10", "sh -c 'sleep 10; echo no'", "sh -c 'sleep 10 & wait'", "sleep 10 | cat",
+		"sleep 10; echo no", "while true; do true; done", "{ sleep 10; } | cat", "sleep 10 | read x"} {
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		in, _ := start(ctx)
+		began := time.Now()
+		out, _, err := in.capture(line)
 		cancel()
-		if !errors.Is(err, context.DeadlineExceeded) || out != "" || time.Since(start) > 5*time.Second {
-			t.Errorf("%s stopped: %q %v in %v", in, out, err, time.Since(start))
+		if !errors.Is(err, context.DeadlineExceeded) || out != "" || time.Since(began) > 5*time.Second {
+			t.Errorf("%s stopped: %q %v in %v", line, out, err, time.Since(began))
 		}
 	}
-	if _, _, _, err := runCaptured(context.Background(), cwd, []parsed{{args: []string{"x"}}},
-		[]string{filepath.Join(cwd, "nothere")}, nil); err == nil {
-		t.Error("no command: no error")
+	// What could not run is an error.
+	for _, line := range []string{"nothere", "echo a; nothere", "echo a > nodir/b", "echo ${nosuch:?no}", "vim x"} {
+		in, h := start(t.Context())
+		if _, _, err := in.capture(line); err == nil || len(h.messages) > 0 {
+			t.Errorf("%s: %v %q, want an error", line, err, h.messages)
+		}
 	}
 }
 

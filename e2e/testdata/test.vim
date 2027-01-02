@@ -341,8 +341,8 @@ function! s:shell() abort
 
     " What is not supported is refused before any of its line runs.
     let lnum = line('$')
-    call goda_term#ui#do_action('send', #{str: 'echo before; (echo in; echo out)'})
-    call s:check('not supported', [s:errmsgs() =~# 'a subshell .*: not supported', getline(lnum + 1, '$')],
+    call goda_term#ui#do_action('send', #{str: 'echo before; [[ -n a ]]'})
+    call s:check('not supported', [s:errmsgs() =~# '\[\[.*not supported', getline(lnum + 1, '$')],
           \ [1, ['| user', '% ']])
 
     " The builtin cd.
@@ -382,10 +382,35 @@ function! s:shell() abort
     call s:wait('getline("$") ==# "% " && index(getline(1, "$"), "ALIASED") >= 0')
     call goda_term#ui#do_action('send', #{str: 'echo xyz | shout 3'})
     call s:wait('getline("$") ==# "% " && index(getline(1, "$"), "Z") >= 0')
-    " No builtin in a pipe.
+    " A builtin in a pipe, and compound commands: the last has the terminal.
+    call goda_term#ui#do_action('send', #{str: 'type cd | tr a-z A-Z'})
+    call s:wait('getline("$") ==# "% " && index(getline(1, "$"), "CD IS A SHELL BUILTIN") >= 0')
+    call goda_term#ui#do_action('send',
+          \ #{str: 'for i in b a; do echo $i; done | sort | while read x; do last=$x; echo "<$x>"; done; echo "last $last"'})
+    call s:wait('getline("$") ==# "% " && getline(line("$") - 4, line("$") - 2) ==# ["<a>", "<b>", "last b"]')
+    " The error of a part without the terminal is a message.
     call s:errmsgs()
-    call goda_term#ui#do_action('send', #{str: 'history | cat'})
-    call s:check('pipe builtin', s:errmsgs() =~# 'history cannot be in a pipe', v:true)
+    call goda_term#ui#do_action('send', #{str: "{ sh -c 'echo oops >&2'; echo piped; } | tr a-z A-Z"})
+    call s:wait('getline("$") ==# "% " && getline(line("$") - 2) ==# "PIPED"')
+    call s:check('pipe error', s:errmsgs() =~# 'oops', v:true)
+    " "terminate" ends all of them.
+    call goda_term#ui#do_action('send', #{str: '{ echo first; sleep 30; } | { cat; sleep 30; }; echo never'})
+    call s:wait('getline(line("$") - 1) ==# "first"')
+    call goda_term#ui#do_action('terminate')
+    call s:wait('getline("$") ==# "% "')
+    call s:check('pipe terminated', index(getline(1, '$'), 'never'), -1)
+    " A subshell: its directory is its own.
+    call goda_term#ui#do_action('send', #{str: '(cd / && pwd); pwd'})
+    call s:wait('getline("$") ==# "% " && getline(line("$") - 3, line("$") - 2) ==# ["/", ' . string(dir) . ']')
+    call s:check('subshell cd', getcwd(), dir)
+    " A here-document: its command line is not ended before its end.
+    call goda_term#ui#do_action('send', #{str: "cat <<E\nhere $((1 + 1))\nE"})
+    call s:wait('getline("$") ==# "% " && getline(line("$") - 2) ==# "here 2"')
+    call goda_term#ui#do_action('setCommandLine', #{str: 'cat <<E'})
+    call goda_term#ui#do_action('executeLine')
+    call s:check('here-document open', getline(line('$') - 1, '$'), ['% cat <<E', ''])
+    call goda_term#ui#do_action('setCommandLine', #{str: ''})
+    call s:errmsgs()
     call goda_term#ui#do_action('send', #{str: 'echo a | > redirect.txt'})
     call s:check('pipe without a command', s:errmsgs() =~# 'a command is missing in a pipe', v:true)
 

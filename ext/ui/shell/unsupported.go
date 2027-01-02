@@ -9,9 +9,8 @@ import (
 
 // What a shell has and this one has not is refused when the script is
 // parsed, before any of its commands runs: read as words, a part of it
-// would run ("(cd build; make clean)" would run "make clean)" in the
-// directory of the shell, and the lines of a here-document would be
-// commands).
+// would run ("a & b" would run a with "&" and "b", and the lines of a "case"
+// would be commands).
 
 // errUnsupported: the syntax of a shell that is not supported.
 var errUnsupported = errors.New("not supported, nothing is run")
@@ -59,27 +58,20 @@ func checkWordByte(s string, i, j int) error {
 			return unsupported(fmt.Sprintf(`a process substitution "%c( )"`, prev))
 		case arrayWord.MatchString(s[i:j]):
 			return unsupported(`an array "( )"`)
-		case j == i && strings.HasPrefix(rest, "(("):
-			return unsupported(`"(( ))" (use "$(( ))")`)
-		case j == i || !closedInWord(rest):
-			return unsupported(`a subshell "( )"`)
+		case closedInWord(rest) == 0:
+			return unsupported(`"(" in a word`)
 		}
 	case '<':
-		switch {
-		case strings.HasPrefix(rest, "<<<"):
-			return unsupported(`a here-string "<<<"`)
-		case strings.HasPrefix(rest, "<<"):
-			return unsupported(`a here-document "<<"`)
+		if d, n := hereDocAt(s, j); j > i && '0' <= prev && prev <= '9' && j == i+1 && n > 0 {
+			return unsupported(fmt.Sprintf(`"%c<<%s"`, prev, d.end))
 		}
 	case '&':
 		switch {
 		case prev == '<' || prev == '>':
 			// "2>&1".
 		case strings.HasPrefix(rest, "&>"):
-			return unsupported(`"&>" (use "> file 2>&1")`)
-		case j == i && i > 0 && s[i-1] == '|':
-			return unsupported(`"|&" (use "2>&1 |")`)
-		case j == i || len(rest) == 1 || strings.IndexByte(" \t\n;|", rest[1]) >= 0:
+			// A redirection.
+		case j == i || len(rest) == 1 || strings.IndexByte(" \t\n;|)", rest[1]) >= 0:
 			return unsupported(`"&" (a command in the background)`)
 		}
 	case '$':
@@ -91,8 +83,9 @@ func checkWordByte(s string, i, j int) error {
 	return nil
 }
 
-// closedInWord is whether the "(" at the start of s is closed in its word.
-func closedInWord(s string) bool {
+// closedInWord is the index after the ")" of the "(" at the start of s, 0
+// when it is not closed in its word.
+func closedInWord(s string) int {
 	depth := 0
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
@@ -102,13 +95,13 @@ func closedInWord(s string) bool {
 			depth++
 		case ')':
 			if depth--; depth == 0 {
-				return true
+				return i + 1
 			}
 		case ' ', '\t', '\n', ';', '|', '&', '<', '>', '\'', '"', '`':
-			return false
+			return 0
 		}
 	}
-	return false
+	return 0
 }
 
 // checkVariable refuses the "${...}" at the start of s, one that substAt

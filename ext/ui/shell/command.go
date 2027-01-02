@@ -8,9 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/Shougo/goda-term.vim/term"
-	"github.com/Shougo/goda.vim/sdk"
 )
 
 // The builtins that say what runs a name: "command -v name" (or -V),
@@ -20,46 +17,20 @@ import (
 
 // lookupFunc is what a builtin of them says of its args: its lines, its
 // errors, and its exit code.
-type lookupFunc func(ctx context.Context, h sdk.Host, p Params, args []string) (out, errs []string, code int, err error)
+type lookupFunc func(in *interp, ctx context.Context, args []string) (out, errs []string, code int, err error)
 
-// lookups are the builtins that say what runs a name.
-func (t *instance) lookups() map[string]lookupFunc {
-	return map[string]lookupFunc{
-		"command": t.commandLookup,
-		"type":    t.typeLookup,
-		"which":   t.whichLookup,
-	}
-}
-
-// printLookup is the builtin of f: its lines go to the buffer.
-func (t *instance) printLookup(f lookupFunc) builtin {
-	return func(ctx context.Context, h sdk.Host, _ term.Args, p Params, args []string) (int, bool, error) {
-		out, errs, code, err := f(ctx, h, p, args)
+// printLookup is the builtin of f.
+func printLookup(f lookupFunc) builtin {
+	return func(ctx context.Context, in *interp, args []string) (int, bool, error) {
+		out, errs, code, err := f(in, ctx, args)
 		if err != nil {
 			return 1, false, err
 		}
 		for _, e := range errs {
-			printError(ctx, h, e)
+			in.printError(e)
 		}
-		if len(out) > 0 {
-			bufnr, _, _ := t.get()
-			_, err = h.Call(ctx, "goda_term#ui#shell#_append", bufnr, out)
-		}
-		return code, false, err
+		return code, false, in.print(ctx, out)
 	}
-}
-
-// substLookup is the output of the lookup builtin f in $(...), and its exit
-// code.
-func substLookup(ctx context.Context, h sdk.Host, p Params, f lookupFunc, args []string) (string, int, error) {
-	out, errs, code, err := f(ctx, h, p, args)
-	for _, e := range errs {
-		printError(ctx, h, e)
-	}
-	if err != nil || len(out) == 0 {
-		return "", code, err
-	}
-	return strings.Join(out, "\n") + "\n", code, nil
 }
 
 // options is the options of args (each one of letters) and the words
@@ -100,13 +71,16 @@ func commandArgs(args []string) (mode byte, std bool, names []string, err error)
 
 // isBuiltin: name is a builtin.
 func (t *instance) isBuiltin(name string) bool {
-	return t.builtins()[name] != nil || name == "break" || name == "continue"
+	return t.builtins()[name] != nil || slices.Contains(controls, name)
 }
+
+// controls are the builtins that end commands (interp.control).
+var controls = []string{"break", "continue", "exit"}
 
 // builtinNames are the names of the builtins (those of the user too),
 // sorted.
 func (t *instance) builtinNames() []string {
-	names := append(slices.Collect(maps.Keys(t.builtins())), "break", "continue")
+	names := append(slices.Collect(maps.Keys(t.builtins())), controls...)
 	slices.Sort(names)
 	return names
 }
@@ -114,7 +88,7 @@ func (t *instance) builtinNames() []string {
 // stripCommand is the stages with "command" taken out where it runs a
 // command ("command ls -l" is "ls -l"; "command -p ls" is the ls of the
 // default $PATH, an error if there is none).
-func (t *instance) stripCommand(stages []parsed) ([]parsed, error) {
+func (in *interp) stripCommand(stages []parsed) ([]parsed, error) {
 	for i, c := range stages {
 		if len(c.args) < 2 || c.args[0] != "command" {
 			continue
@@ -123,9 +97,8 @@ func (t *instance) stripCommand(stages []parsed) ([]parsed, error) {
 		if err != nil || mode != 0 || len(names) == 0 {
 			continue
 		}
-		if std && !t.isBuiltin(names[0]) {
-			_, cwd, _ := t.get()
-			paths := searchPath(cwd, names[0], defaultPath(), false)
+		if std && !in.t.isBuiltin(names[0]) {
+			paths := searchPath(in.cwd(), names[0], defaultPath(), false)
 			if len(paths) == 0 {
 				return nil, fmt.Errorf("command: %s: not found", names[0])
 			}
@@ -145,22 +118,21 @@ type resolution struct {
 // resolve is what runs name: its alias, its reserved word, its builtin
 // or its file, the first of them (all: each, and every file of $PATH).
 // path: the directories of the files ("": $PATH).
-func (t *instance) resolve(ctx context.Context, h sdk.Host, p Params, name string,
-	all bool, path string) ([]resolution, error) {
+func (in *interp) resolve(ctx context.Context, name string, all bool, path string) ([]resolution, error) {
 	var rs []resolution
-	if alias, ok := p.Aliases[name]; ok {
+	if alias, ok := in.p.Aliases[name]; ok {
 		rs = append(rs, resolution{"alias", alias})
 	}
 	if reserved[name] {
 		rs = append(rs, resolution{"keyword", ""})
 	}
-	if t.isBuiltin(name) {
+	if in.t.isBuiltin(name) {
 		rs = append(rs, resolution{"builtin", ""})
 	}
 	if len(rs) > 0 && !all {
 		return rs[:1], nil
 	}
-	files, err := t.files(ctx, h, name, all, path)
+	files, err := in.files(ctx, name, all, path)
 	for _, f := range files {
 		rs = append(rs, resolution{"file", f})
 	}
@@ -169,28 +141,62 @@ func (t *instance) resolve(ctx context.Context, h sdk.Host, p Params, name strin
 
 // files is the executable files of name: the one run (all: every one of
 // $PATH), in the directories of path ("": $PATH).
-func (t *instance) files(ctx context.Context, h sdk.Host, name string, all bool, path string) ([]string, error) {
-	if path == "" && !all || strings.ContainsAny(name, `/\`) {
+func (in *interp) files(ctx context.Context, name string, all bool, path string) ([]string, error) {
+	if path == "" && !all || isPath(name) {
 		// As the command line runs it.
-		v, err := h.Call(ctx, "exepath", name)
-		if err != nil {
+		f, err := in.commandPath(ctx, name, nil)
+		if f == "" || err != nil {
 			return nil, err
 		}
-		if s, _ := v.(string); s != "" {
-			return []string{s}, nil
-		}
-		return nil, nil
+		return []string{f}, nil
 	}
 	if path == "" {
-		// The $PATH of Vim.
-		v, err := h.Call(ctx, "getenv", "PATH")
-		if err != nil {
-			return nil, err
+		if changed, ok := in.changedPath(nil); ok {
+			path = changed
+		} else {
+			// The $PATH of Vim.
+			v, err := in.h.Call(ctx, "getenv", "PATH")
+			if err != nil {
+				return nil, err
+			}
+			path, _ = v.(string)
 		}
-		path, _ = v.(string)
 	}
-	_, cwd, _ := t.get()
-	return searchPath(cwd, name, path, all), nil
+	return searchPath(in.cwd(), name, path, all), nil
+}
+
+// isPath: the command name is a path, not searched in $PATH.
+func isPath(name string) bool { return strings.ContainsAny(name, `/\`) }
+
+// changedPath is the $PATH of the shell, or that of the assignments before
+// a command (assigned), when it is not that of Vim.
+func (in *interp) changedPath(assigned map[string]string) (string, bool) {
+	path, ok := assigned["PATH"]
+	if !ok {
+		in.t.mu.Lock()
+		defer in.t.mu.Unlock()
+		if path, ok = in.st.vars["PATH"]; !ok {
+			return "", in.st.unset["PATH"]
+		}
+	}
+	return path, path != in.environ["PATH"]
+}
+
+// commandPath is the path of the executable that the command name runs, with
+// its assignments ("": none).
+func (in *interp) commandPath(ctx context.Context, name string, assigned map[string]string) (string, error) {
+	cwd := in.cwd()
+	if isPath(name) {
+		// (From the directory of the shell, or of a subshell.)
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(cwd, name)
+		}
+	} else if path, ok := in.changedPath(assigned); ok {
+		return strings.Join(searchPath(cwd, name, path, false), ""), nil
+	}
+	v, err := in.h.Call(ctx, "exepath", name)
+	path, _ := v.(string)
+	return path, err
 }
 
 // searchPath is the executable file name in the directories of list
@@ -219,7 +225,7 @@ func searchPath(cwd, name, list string, all bool) []string {
 
 // commandLookup is "command -v names" (-V: in words): a name not found
 // is exit code 1 (-V: and an error).
-func (t *instance) commandLookup(ctx context.Context, h sdk.Host, p Params, args []string) ([]string, []string, int, error) {
+func (in *interp) commandLookup(ctx context.Context, args []string) ([]string, []string, int, error) {
 	mode, std, names, err := commandArgs(args)
 	if err != nil {
 		return nil, []string{err.Error()}, 2, nil
@@ -235,7 +241,7 @@ func (t *instance) commandLookup(ctx context.Context, h sdk.Host, p Params, args
 	var out, errs []string
 	code := 0
 	for _, name := range names {
-		rs, err := t.resolve(ctx, h, p, name, false, path)
+		rs, err := in.resolve(ctx, name, false, path)
 		if err != nil {
 			return nil, nil, 0, err
 		}
@@ -261,7 +267,7 @@ func (t *instance) commandLookup(ctx context.Context, h sdk.Host, p Params, args
 // typeLookup is "type [-aptP] names", as in bash: what runs each name, in
 // words (-t: its kind; -p: its file, if that runs; -P: its file; -a:
 // each, and every file of $PATH).
-func (t *instance) typeLookup(ctx context.Context, h sdk.Host, p Params, args []string) ([]string, []string, int, error) {
+func (in *interp) typeLookup(ctx context.Context, args []string) ([]string, []string, int, error) {
 	opts, names, err := options("type", args, "aptP")
 	if err != nil {
 		return nil, []string{err.Error()}, 2, nil
@@ -271,14 +277,14 @@ func (t *instance) typeLookup(ctx context.Context, h sdk.Host, p Params, args []
 	for _, name := range names {
 		var rs []resolution
 		if opts['P'] {
-			files, err := t.files(ctx, h, name, opts['a'], "")
+			files, err := in.files(ctx, name, opts['a'], "")
 			if err != nil {
 				return nil, nil, 0, err
 			}
 			for _, f := range files {
 				rs = append(rs, resolution{"file", f})
 			}
-		} else if rs, err = t.resolve(ctx, h, p, name, opts['a'], ""); err != nil {
+		} else if rs, err = in.resolve(ctx, name, opts['a'], ""); err != nil {
 			return nil, nil, 0, err
 		}
 		if len(rs) == 0 {
@@ -306,7 +312,7 @@ func (t *instance) typeLookup(ctx context.Context, h sdk.Host, p Params, args []
 
 // whichLookup is "which [-a] names": the file of each name (-a: every
 // one of $PATH); a name with none is exit code 1.
-func (t *instance) whichLookup(ctx context.Context, h sdk.Host, _ Params, args []string) ([]string, []string, int, error) {
+func (in *interp) whichLookup(ctx context.Context, args []string) ([]string, []string, int, error) {
 	opts, names, err := options("which", args, "a")
 	if err != nil {
 		return nil, []string{err.Error()}, 2, nil
@@ -314,7 +320,7 @@ func (t *instance) whichLookup(ctx context.Context, h sdk.Host, _ Params, args [
 	var out []string
 	code := 0
 	for _, name := range names {
-		files, err := t.files(ctx, h, name, opts['a'], "")
+		files, err := in.files(ctx, name, opts['a'], "")
 		if err != nil {
 			return nil, nil, 0, err
 		}

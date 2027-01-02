@@ -95,8 +95,11 @@ func TestUserBuiltins(t *testing.T) {
 		{`x="$(type greet)"`, "greet is a shell builtin", nil, nil},
 		{`x="$(command -v greet)"`, "greet", nil, nil},
 		{"command -v none || x=no", "no", nil, nil},
-		{"greet | greet", "", []string{"goda-term: greet cannot be in a pipe"}, nil},
-		{"greet > out", "", []string{"goda-term: the redirections of greet are not supported"}, nil},
+		{"greet | greet a", "", nil, []string{"hello a"}},
+		{"lines | while read l; do x=$x[$l]; done", "[a][b][c]", nil, nil},
+		{"greet a > out; read x < out", "hello a", nil, nil},
+		{"boom 2> err; read x < err", "goda-term: boom: broke", nil, nil},
+		{"(greet a; x=b)", "", nil, []string{"hello a"}},
 		{"cd .", "", nil, nil},
 	} {
 		got = nil

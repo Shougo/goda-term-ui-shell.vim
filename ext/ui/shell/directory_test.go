@@ -44,9 +44,8 @@ func TestDirectoryName(t *testing.T) {
 			t.Errorf("start in %q (cwd %q): %q %v %v", tt.p.Cwd, tt.cwd, got, ok, err)
 		}
 	}
-	in := &instance{cwd: root}
 	for path, want := range map[string]string{ab: ab, "$DIR": a, "echo `cmd`": ""} {
-		if got := in.expandDirectory(t.Context(), h, path); got != want {
+		if got := expandDirectory(t.Context(), h, root, path); got != want {
 			t.Errorf("%q: the directory %q, want %q", path, got, want)
 		}
 	}

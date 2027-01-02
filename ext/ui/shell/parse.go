@@ -16,8 +16,9 @@ import (
 // and command substitutions ("$(cmd)"); and commands one after another with "&&", "||", ";" and new
 // lines, and in pipes ("|"); "#" at the start of a word is a comment, to
 // the end of its line. Each command is run directly, not by a shell. Its
-// redirections are "<", ">", ">>" with a file, and ">&" with a descriptor,
-// each after a descriptor (0, 1 or 2) or not ("2>err", "2>&1").
+// redirections are "<", ">", ">>" with a file, ">&" with a descriptor and
+// "<<<" with a text, each after a descriptor (0, 1 or 2) or not ("2>err",
+// "2>&1"), and "&>" and "&>>" with a file.
 
 type quoteKind int
 
@@ -42,17 +43,17 @@ type token struct {
 	text     string
 	segments []segment
 	// op: an operator, not a word: "|", or the kind of redir ("<", ">",
-	// ">>").
+	// ">>", "<<<", hereOp, "&>", "&>>").
 	op    string
 	redir redirection
 }
 
-// redirection is "[fd]<", "[fd]>", "[fd]>>" with the file path, or
-// "[fd]>&dup" (dup is -1 otherwise).
+// redirection is "[fd]<", "[fd]>", "[fd]>>" with the file path,
+// "[fd]>&dup" (dup is -1 otherwise), or "[fd]<<<" with text, its input.
 type redirection struct {
-	fd, dup int
-	op      string
-	path    string
+	fd, dup    int
+	op         string
+	path, text string
 }
 
 var (
@@ -69,6 +70,14 @@ var (
 // and its length (0: none). An error has the length read.
 func redirectAt(s string, i int) (redirection, int, error) {
 	r := redirection{fd: -1, dup: -1}
+	if strings.HasPrefix(s[i:], "&>") {
+		// (Both the output and the error: parseCommand.)
+		r.fd, r.op = 1, "&>"
+		if strings.HasPrefix(s[i:], "&>>") {
+			r.op = "&>>"
+		}
+		return r, len(r.op), nil
+	}
 	j := i
 	if j < len(s) && '0' <= s[j] && s[j] <= '9' {
 		r.fd = int(s[j] - '0')
@@ -83,9 +92,15 @@ func redirectAt(s string, i int) (redirection, int, error) {
 		r.op = ">>"
 		j++
 	}
+	for _, op := range []string{"<<<", hereOp} {
+		if strings.HasPrefix(s[j-1:], op) {
+			r.op = op
+			j += len(op) - 1
+		}
+	}
 	if r.fd < 0 {
 		r.fd = 1
-		if r.op == "<" {
+		if r.op[0] == '<' {
 			r.fd = 0
 		}
 	}
@@ -109,37 +124,20 @@ var (
 	errUnclosedSubst = errors.New("unclosed $(")
 	// errUnclosedBackquote: "`" without its "`".
 	errUnclosedBackquote = errors.New("unclosed `")
-	// errSeveralLines: a new line out of quotes in one command (splitList
+	// errSeveralLines: a new line out of quotes in one command (parseScript
 	// has made the commands of the lines).
 	errSeveralLines = errors.New("several command lines: one at a time")
 )
 
 // incomplete: input goes on in the next line, as in a shell: a quote, a
-// "$(" or a "${" is not closed, it ends with a backslash, "&&" or "||", or a
-// compound command is not ended.
+// "$(" or a "${" is not closed, it ends with a backslash, "&&", "||" or "|",
+// or a compound command or a here-document is not ended.
 func incomplete(input string) bool {
-	// A compound command not ended ("for ...; do" without "done").
-	switch _, err := parseScript(input); {
-	case errors.Is(err, errIncomplete):
-		return true
-	case errors.Is(err, errUnsupported):
-		// Refused now: not after the lines to come.
-		return false
-	}
-	items, open, err := scanList(input)
-	if err != nil {
-		return unclosed(err)
-	}
-	if open {
+	if _, trailing, err := lexScript(input); err == nil && trailing {
 		return true
 	}
-	if len(items) == 0 {
-		return false
-	}
-	toks, trailing, err := scanTokens(items[len(items)-1].line)
-	// "|" at the end goes on too, as "&&" does.
-	return trailing || unclosed(err) ||
-		err == nil && len(toks) > 0 && toks[len(toks)-1].op == "|"
+	_, err := parseScript(input)
+	return errors.Is(err, errIncomplete) || unclosed(err)
 }
 
 // unclosed: err is a quote, a "$(", a "${" or a "`" not closed.
@@ -228,8 +226,29 @@ func arithEnd(s string, i int) int {
 // a shell does ("$(echo ')')").
 func substEnd(s string, i int) int {
 	depth := 0
+	// docs are the here-documents whose text is after the line.
+	var docs []hereDoc
 	for j := i + 1; j < len(s); j++ {
 		switch s[j] {
+		case '<':
+			if strings.HasPrefix(s[j:], "<<<") {
+				j += 2
+			} else if d, n := hereDocAt(s, j); n > 0 {
+				docs = append(docs, d)
+				j += n - 1
+			}
+		case '\n':
+			for _, d := range docs {
+				_, n := d.text(s[j+1:])
+				if n < 0 {
+					return -1
+				}
+				// (The new line after its end is not skipped.)
+				if j += n; s[j] != '\n' {
+					return -1
+				}
+			}
+			docs = nil
 		case '\\':
 			j++
 		case '\'':
@@ -279,199 +298,7 @@ func doubleEnd(s string, i int) int {
 	return -1
 }
 
-// listItem is a command of a command line, and the operator before it
-// ("" for the first one, "&&", "||" or ";").
-type listItem struct {
-	line, op string
-}
-
 var errEmptyCommand = errors.New("a command is missing around")
-
-// splitList is the commands of input. A new line after an operator goes on
-// with the next command.
-func splitList(input string) ([]listItem, error) {
-	items, open, err := scanList(input)
-	if err == nil && open {
-		err = fmt.Errorf("%w %q", errEmptyCommand, items[len(items)-1].op)
-	}
-	return items, err
-}
-
-// scanList splits input at the operators out of quotes; open: it ends
-// with "&&" or "||" (the next command is still to come). A ";" at the end
-// is nothing.  A new line is a ";", as in a shell (commands pasted with
-// their lines run one after another), but after "&&", "||" or "|", where
-// the command goes on, and an empty line is nothing.  A comment ("#" at
-// the start of a word) is not in the commands.
-func scanList(input string) (items []listItem, open bool, err error) {
-	l := listScanner{input: input}
-	var q listQuote
-	for i := 0; i < len(l.input); i++ {
-		c := l.input[i]
-		if !q.esc && q.st != listSingle && (c == '$' || c == '`') && substAt(l.input, i, q.st == listDouble) != 0 {
-			// A substitution: its operators are its own.
-			end := substAt(l.input, i, q.st == listDouble)
-			if end < 0 {
-				return l.items, false, substError(l.input, i)
-			}
-			l.pipe = false
-			i = end - 1
-			continue
-		}
-		if !q.out(c) {
-			continue
-		}
-		if l.comment(i) {
-			// Out of the line.
-			l.cutComment(i)
-			i--
-			continue
-		}
-		l.notePipe(i)
-		switch {
-		case c == '\n':
-			l.newline(i)
-		case c == ';' || (c == '&' || c == '|') && i+1 < len(l.input) && l.input[i+1] == c:
-			// ("&" and "|" alone are words.)
-			n, err := l.operator(i)
-			if err != nil {
-				return l.items, false, err
-			}
-			i += n - 1
-		}
-	}
-	if q.st != listNormal {
-		return l.items, false, errUnclosedQuote
-	}
-	return l.end()
-}
-
-// listQuote is where scanList is in the quotes: a backslash escapes the
-// next byte, but in single quotes.
-type listQuote struct {
-	st  int
-	esc bool
-}
-
-const (
-	listNormal = iota
-	listDouble
-	listSingle
-)
-
-// out moves q past c: whether c is out of quotes and not escaped (a quote
-// or a backslash that starts there too).
-func (q *listQuote) out(c byte) bool {
-	switch {
-	case q.esc:
-		q.esc = false
-	case q.st == listDouble:
-		switch c {
-		case '\\':
-			q.esc = true
-		case '"':
-			q.st = listNormal
-		}
-	case q.st == listSingle:
-		if c == '\'' {
-			q.st = listNormal
-		}
-	default:
-		switch c {
-		case '\\':
-			q.esc = true
-		case '"':
-			q.st = listDouble
-		case '\'':
-			q.st = listSingle
-		}
-		return true
-	}
-	return false
-}
-
-// listScanner is the scan of scanList: the commands found, and where the
-// one being read starts. input loses its comments, and the new lines of
-// pipes, as it is read.
-type listScanner struct {
-	input string
-	items []listItem
-	// op: the operator before the command being read.
-	op    string
-	start int
-	// pipe: the last of the line out of quotes is a "|".
-	pipe bool
-}
-
-// comment is whether a "#" at i (out of quotes) starts a comment: at the
-// start of a word.
-func (l *listScanner) comment(i int) bool {
-	return l.input[i] == '#' && (i == 0 || strings.IndexByte(" \t\n;&|", l.input[i-1]) >= 0)
-}
-
-// cutComment takes the comment at i out of input, to the end of its line.
-func (l *listScanner) cutComment(i int) {
-	end := strings.IndexByte(l.input[i:], '\n')
-	if end < 0 {
-		end = len(l.input) - i
-	}
-	l.input = l.input[:i] + l.input[i+end:]
-}
-
-// notePipe remembers whether the byte at i, out of quotes, is a "|" alone
-// (not of "||"), unless it is a blank.
-func (l *listScanner) notePipe(i int) {
-	if c := l.input[i]; c != ' ' && c != '\t' && c != '\n' {
-		l.pipe = c == '|' && !(i+1 < len(l.input) && l.input[i+1] == '|')
-	}
-}
-
-// newline ends the command of the line at i, as a ";". After a "|", the
-// line goes on (one command): the new line is a space. An empty line, or
-// one after "&&" or "||", is nothing.
-func (l *listScanner) newline(i int) {
-	line := strings.TrimSpace(l.input[l.start:i])
-	switch {
-	case l.pipe:
-		l.input = l.input[:i] + " " + l.input[i+1:]
-		l.pipe = false
-	case line == "":
-		l.start = i + 1
-	default:
-		l.items = append(l.items, listItem{line, l.op})
-		l.op = ";"
-		l.start = i + 1
-	}
-}
-
-// operator ends the command before the operator at i (";", "&&" or "||"),
-// of n bytes.
-func (l *listScanner) operator(i int) (n int, err error) {
-	n = 1
-	if l.input[i] != ';' {
-		n = 2
-	}
-	line := strings.TrimSpace(l.input[l.start:i])
-	if line == "" {
-		return n, fmt.Errorf("%w %q", errEmptyCommand, l.input[i:i+n])
-	}
-	l.items = append(l.items, listItem{line, l.op})
-	l.op = l.input[i : i+n]
-	l.start = i + n
-	return n, nil
-}
-
-// end takes the last command; open: there is none after "&&" or "||".
-func (l *listScanner) end() ([]listItem, bool, error) {
-	line := strings.TrimSpace(l.input[l.start:])
-	switch {
-	case line != "":
-		l.items = append(l.items, listItem{line, l.op})
-	case l.op == "&&" || l.op == "||":
-		return l.items, true, nil
-	}
-	return l.items, false, nil
-}
 
 func parseTokens(input string) ([]token, error) {
 	toks, _, err := scanTokens(input)
@@ -594,7 +421,7 @@ func (t *tokenScanner) push() {
 // normal reads c, of size bytes, at i out of quotes: n is the length read
 // (that of a redirection for "<" and ">").
 func (t *tokenScanner) normal(i int, c rune, size int) (n int, err error) {
-	if t.word && strings.ContainsRune("|<> \t\n", c) {
+	if t.word && strings.ContainsRune("|<>& \t\n", c) {
 		t.char(c)
 		return size, nil
 	}
@@ -606,6 +433,14 @@ func (t *tokenScanner) normal(i int, c rune, size int) (n int, err error) {
 		t.result = append(t.result, token{text: "|", op: "|"})
 	case '<', '>':
 		return t.redirect(i)
+	case '&':
+		if strings.HasPrefix(t.input[i:], "&>") {
+			if t.inToken {
+				t.push()
+			}
+			return t.redirect(i)
+		}
+		t.char(c)
 	case '"', '\'':
 		t.flush()
 		t.quote, t.force, t.inToken = quoteDouble, true, true
@@ -855,7 +690,8 @@ func parsePipeline(cwd, input string, getenv func(string) (string, bool), subst 
 	return stages, nil
 }
 
-// parseCommand parses the tokens of one command.
+// parseCommand parses the tokens of one command. The words of "export" that
+// are assignments are expanded as them ("export A=~/b B=$(c)").
 func parseCommand(cwd string, toks []token, getenv func(string) (string, bool), subst substFunc) (parsed, error) {
 	env, n, err := parseAssignments(toks, getenv, subst)
 	if err != nil {
@@ -873,6 +709,14 @@ func parseCommand(cwd string, toks []token, getenv func(string) (string, bool), 
 	for k := 0; k < len(rest); k++ {
 		t := rest[k]
 		if t.op == "" {
+			if m := assignment.FindStringSubmatch(t.text); m != nil && len(args) > 0 && args[0] == "export" {
+				v, err := assignedValue(t, len(t.text)-len(m[2]), lookup, subst)
+				if err != nil {
+					return parsed{}, err
+				}
+				args = append(args, m[1]+"="+v)
+				continue
+			}
 			ts, err := expandBraces(t)
 			if err != nil {
 				return parsed{}, err
@@ -892,11 +736,22 @@ func parseCommand(cwd string, toks []token, getenv func(string) (string, bool), 
 				return parsed{}, fmt.Errorf("%w %q", errNoFile, t.text)
 			}
 			k++
-			path, err := redirectPath(cwd, rest[k], lookup, subst)
-			if err != nil {
+			if r.op == "<<<" || r.op == hereOp {
+				if r.text, err = assignedValue(rest[k], 0, lookup, subst); err != nil {
+					return parsed{}, err
+				}
+				if r.op == "<<<" {
+					r.text += "\n"
+				}
+			} else if r.path, err = redirectPath(cwd, rest[k], lookup, subst); err != nil {
 				return parsed{}, err
 			}
-			r.path = path
+		}
+		if op, both := strings.CutPrefix(r.op, "&"); both {
+			// "&> file" is "> file 2>&1".
+			r.op = op
+			redirs = append(redirs, r, redirection{fd: 2, dup: 1, op: ">"})
+			continue
 		}
 		redirs = append(redirs, r)
 	}

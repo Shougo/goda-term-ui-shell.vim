@@ -70,7 +70,7 @@ func runScript(t *testing.T, dir, script string, vars map[string]string) (map[st
 		t.Fatalf("%q: %v", script, err)
 	}
 	h := &fakeHost{}
-	inst := &instance{bufnr: 1, cwd: dir, vars: vars}
+	inst := &instance{bufnr: 1, shellState: shellState{cwd: dir, vars: vars}}
 	in := newInterp(inst, h, term.Args{}, DefaultParams(), map[string]string{"HOME": dir, "EXPORTED": "e"})
 	inst.interp = in
 	done := make(chan struct{})
@@ -166,12 +166,12 @@ func TestInterp(t *testing.T) {
 		"for i in a; do break x; done": "goda-term: break: bad arguments",
 		"[ a":                          `goda-term: [: "]" is missing`,
 		"test a -eq 1":                 `goda-term: test: "a" is not an integer`,
-		"nothere":                      "goda-term: nothere is not an executable file.",
+		"nothere":                      "goda-term: nothere is not an executable file",
 		"> file":                       "",
 		"command -V nothere":           "goda-term: command: nothere: not found",
 		"command -x ls":                "goda-term: command: -x is not supported",
 		"x=$(command -x ls)":           "goda-term: command: -x is not supported",
-		"command nothere":              "goda-term: nothere is not an executable file.",
+		"command nothere":              "goda-term: nothere is not an executable file",
 		"x=$(command nothere)":         "goda-term: nothere is not an executable file",
 		"command -p nothere":           "goda-term: command: nothere: not found",
 		"x=$(command -p nothere)":      "goda-term: command: nothere: not found",
@@ -186,7 +186,7 @@ func TestInterp(t *testing.T) {
 	}
 	// The variables of the shell are not in the environment of the
 	// commands, unless they are there already.
-	inst := &instance{cwd: "/now", vars: map[string]string{"EXPORTED": "x", "y": "1"}}
+	inst := &instance{shellState: shellState{cwd: "/now", vars: map[string]string{"EXPORTED": "x", "y": "1"}}}
 	in := newInterp(inst, &fakeHost{}, term.Args{}, DefaultParams(), map[string]string{"EXPORTED": "e"})
 	if got := in.exported(); !maps.Equal(got, map[string]string{"EXPORTED": "x"}) {
 		t.Errorf("exported: %v", got)

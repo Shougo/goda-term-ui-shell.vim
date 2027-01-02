@@ -131,31 +131,36 @@ func (u ui) New() term.Instance { return &instance{p: u.p, bufnr: -1} }
 
 type instance struct {
 	// p are the params of New.
-	p           Params
-	mu          sync.Mutex
-	name        string
-	bufnr       int
-	cwd, oldCwd string
+	p     Params
+	mu    sync.Mutex
+	name  string
+	bufnr int
+	shellState
 	// job is the command running, if any.
 	job   *pty.Pty
 	stack []string
 	with  []string
 	// interp runs the commands of the command line, nil when none.
 	interp *interp
+}
+
+// shellState is what the commands change: of the shell, or that of a
+// subshell, a copy of it.
+type shellState struct {
+	cwd, oldCwd string
 	// vars are the variables of the shell ("name=value" alone).
 	vars map[string]string
+	// exports are those in the environment of the commands ("export"),
+	// with those of the environment of Vim; unset are those of it taken out.
+	exports, unset map[string]bool
 	// status is the exit code of the last command ("$?").
 	status int
 }
 
-// setVar sets the variable name of the shell.
-func (t *instance) setVar(name, value string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.vars == nil {
-		t.vars = map[string]string{}
-	}
-	t.vars[name] = value
+func (st *shellState) clone() *shellState {
+	c := *st
+	c.vars, c.exports, c.unset = maps.Clone(st.vars), maps.Clone(st.exports), maps.Clone(st.unset)
+	return &c
 }
 
 // running: the commands of a command line run.
@@ -440,8 +445,29 @@ func (t *instance) cd(ctx context.Context, h sdk.Host, p Params, dir string) err
 
 // chdir changes the directory: false when dir is not one.
 func (t *instance) chdir(ctx context.Context, h sdk.Host, dir string) (bool, error) {
+	abs := t.directory(ctx, h, &t.shellState, dir)
+	if abs == "" {
+		printError(ctx, h, dir+" is not a directory.")
+		return false, nil
+	}
+	return t.enter(ctx, h, abs)
+}
+
+// enter changes the directory to dir, an absolute one.
+func (t *instance) enter(ctx context.Context, h sdk.Host, dir string) (bool, error) {
 	t.mu.Lock()
-	cwd, old := t.cwd, t.oldCwd
+	t.oldCwd, t.cwd = t.cwd, dir
+	bufnr := t.bufnr
+	t.mu.Unlock()
+	_, err := h.Call(ctx, "goda_term#ui#shell#_cd", dir, bufnr)
+	return err == nil, err
+}
+
+// directory is the directory of "cd dir" in the state st ("" is $HOME, "-"
+// the previous one), or "" when it is not one.
+func (t *instance) directory(ctx context.Context, h sdk.Host, st *shellState, dir string) string {
+	t.mu.Lock()
+	cwd, old := st.cwd, st.oldCwd
 	t.mu.Unlock()
 	abs := dir
 	switch {
@@ -456,21 +482,14 @@ func (t *instance) chdir(ctx context.Context, h sdk.Host, dir string) (bool, err
 		abs = filepath.Join(cwd, dir)
 	}
 	if !isDir(abs) {
-		printError(ctx, h, dir+" is not a directory.")
-		return false, nil
+		return ""
 	}
-	t.mu.Lock()
-	t.oldCwd, t.cwd = t.cwd, abs
-	bufnr := t.bufnr
-	t.mu.Unlock()
-	_, err := h.Call(ctx, "goda_term#ui#shell#_cd", abs, bufnr)
-	return err == nil, err
+	return abs
 }
 
 // expandDirectory is path as a directory (absolute, ./..., ../..., .../),
 // or "".
-func (t *instance) expandDirectory(ctx context.Context, h sdk.Host, path string) string {
-	_, cwd, _ := t.get()
+func expandDirectory(ctx context.Context, h sdk.Host, cwd, path string) string {
 	expanded := path
 	if !filepath.IsAbs(path) || !isDir(path) {
 		if strings.Contains(path, "`") {
@@ -637,64 +656,17 @@ func timedLine(line string, args []string) string {
 	return strings.Join(args, " ")
 }
 
-// checkStages is what is wrong with the commands of a pipe or of a
-// builtin, as their error message ("": nothing).
-func (t *instance) checkStages(stages []parsed) string {
-	cmd := stages[0].args[0]
-	if len(stages[0].redirs) > 0 && (cmd == "cd" || t.builtins()[cmd] != nil) {
-		return "the redirections of " + cmd + " are not supported"
-	}
-	if len(stages) == 1 {
-		return ""
-	}
-	for _, c := range stages {
-		if len(c.args) == 0 {
-			// Assignments or redirections alone.
-			return errEmptyStage.Error()
-		}
-		if name := c.args[0]; name == "cd" || name == "time" || t.builtins()[name] != nil {
-			return name + " cannot be in a pipe"
-		}
-	}
-	if !pty.CanPipe() {
-		return pty.ErrPipe.Error()
-	}
-	return ""
-}
-
-// findCommands is the paths of the commands of the stages, all found
-// before a file of a redirection is made. code: one is not found (127),
-// or redirections cannot be made (1), said already.
-func findCommands(ctx context.Context, h sdk.Host, stages []parsed) (paths []string, code int, err error) {
-	paths = make([]string, len(stages))
-	for i, c := range stages {
-		v, err := h.Call(ctx, "exepath", c.args[0])
-		if err != nil {
-			return nil, 0, err
-		}
-		paths[i], _ = v.(string)
-		if paths[i] == "" {
-			printError(ctx, h, c.args[0]+" is not an executable file.")
-			return nil, 127, nil
-		}
-		if len(c.redirs) > 0 && !pty.CanRedirect() {
-			printError(ctx, h, pty.ErrRedirect.Error())
-			return nil, 1, nil
-		}
-	}
-	return paths, 0, nil
-}
-
 // start starts the pipeline of the stages (paths: their commands) of the
 // commands of in, whose output goes to the buffer after its last line.
 // code: it did not start (said already).
-func (t *instance) start(ctx context.Context, h sdk.Host, in *interp, stages []parsed, paths []string) (code int, err error) {
-	bufnr, cwd, _ := t.get()
-	p, environ := in.p, in.exported()
+func (t *instance) start(ctx context.Context, in *interp, stages []parsed, paths []string) (code int, err error) {
+	h := in.h
+	bufnr, _, _ := t.get()
+	cwd, p, environ := in.cwd(), in.p, in.exported()
 	ps := make([]pty.Stage, len(stages))
-	var stdin *os.File
+	stdin := in.io[0]
 	for i, c := range stages {
-		std := [3]*os.File{stdin, nil, nil}
+		std := [3]*os.File{stdin, in.io[1], in.io[2]}
 		if i+1 < len(stages) {
 			// (Its redirections are from it: "a 2>&1 | b" gives b the error.)
 			r, w, err := os.Pipe()
@@ -707,7 +679,7 @@ func (t *instance) start(ctx context.Context, h sdk.Host, in *interp, stages []p
 		}
 		files, closeFiles, err := openRedirectionsFrom(std, c.redirs)
 		if err != nil {
-			printError(ctx, h, err.Error())
+			in.fail(err)
 			return 1, nil
 		}
 		// The command has them now (or did not start).
@@ -726,11 +698,11 @@ func (t *instance) start(ctx context.Context, h sdk.Host, in *interp, stages []p
 	}
 	j, err := pty.StartPipeline(ps, opts)
 	if err != nil {
-		printError(ctx, h, err.Error())
+		in.fail(err)
 		return 127, nil
 	}
 	t.mu.Lock()
-	ours := t.interp == in && in.ctx.Err() == nil
+	ours := t.interp == in.root && in.ctx.Err() == nil
 	if ours {
 		t.job = j
 	}
@@ -981,7 +953,7 @@ func (o *outputWriter) end(ctx context.Context) {
 		_, _ = h.Call(ctx, "goda_term#ui#shell#_message", o.bufnr, fmt.Sprintf("goda-term: exit %d", code))
 	}
 	select {
-	case o.in.jobDone <- code:
+	case o.in.root.jobDone <- code:
 	default:
 	}
 }
@@ -1055,7 +1027,7 @@ func (c ANSIColorHighlights) group(s span) (string, string, int) {
 
 // builtin runs a builtin command: its exit code, and whether it showed
 // the next prompt itself (the commands after it do not run).
-type builtin func(ctx context.Context, h sdk.Host, a term.Args, p Params, args []string) (code int, skipPrompt bool, err error)
+type builtin func(ctx context.Context, in *interp, args []string) (code int, skipPrompt bool, err error)
 
 func (t *instance) builtins() map[string]builtin {
 	bs := map[string]builtin{}
@@ -1073,52 +1045,51 @@ func (t *instance) builtins() map[string]builtin {
 func (t *instance) ownBuiltins() map[string]builtin {
 	return map[string]builtin{
 		// cd [dir]: $HOME without one.
-		"cd": func(ctx context.Context, h sdk.Host, _ term.Args, _ Params, args []string) (int, bool, error) {
+		"cd": func(ctx context.Context, in *interp, args []string) (int, bool, error) {
 			dir := ""
 			if len(args) > 0 {
 				dir = args[0]
 			}
-			ok, err := t.chdir(ctx, h, dir)
+			ok, err := in.chdir(ctx, dir)
 			return status(ok), false, err
 		},
 		// command -v|-V name..., type name..., which name...: what runs
 		// each name (command.go). (With a name and no -v or -V, "command"
 		// runs the name: stripCommand().)
-		"command": t.printLookup(t.commandLookup),
-		"type":    t.printLookup(t.typeLookup),
-		"which":   t.printLookup(t.whichLookup),
+		"command": printLookup((*interp).commandLookup),
+		"type":    printLookup((*interp).typeLookup),
+		"which":   printLookup((*interp).whichLookup),
+		// export [name[=value]...], unset name..., read [name...]: the
+		// variables (variables.go).
+		"export": export,
+		"unset":  unset,
+		"read":   read,
 		// history: the history.
-		"history": func(ctx context.Context, h sdk.Host, _ term.Args, p Params, _ []string) (int, bool, error) {
-			lines, err := readHistory(t.history(ctx, h, p))
+		"history": func(ctx context.Context, in *interp, _ []string) (int, bool, error) {
+			lines, err := readHistory(t.history(ctx, in.h, in.p))
 			if err != nil {
-				printError(ctx, h, err.Error())
+				in.printError(err.Error())
 			}
-			bufnr, _, _ := t.get()
-			if len(lines) > 0 {
-				// (A command line of several lines, each.)
-				_, err = h.Call(ctx, "goda_term#ui#shell#_append", bufnr,
-					strings.Split(strings.Join(lines, "\n"), "\n"))
-			}
-			return 0, false, err
+			return 0, false, in.print(ctx, lines)
 		},
 		// test expr, [ expr ]: whether expr is true (as test(1), in Go for
 		// Windows).
-		"test": t.test("test"),
-		"[":    t.test("["),
+		"test": testBuiltin("test"),
+		"[":    testBuiltin("["),
 		// time command...: and how long it took.
 		// (Run by interp.simple(): of the command after it.)
-		"time": func(context.Context, sdk.Host, term.Args, Params, []string) (int, bool, error) {
+		"time": func(context.Context, *interp, []string) (int, bool, error) {
 			return 0, false, nil
 		},
 		// vim file: edited.
-		"vim": func(ctx context.Context, h sdk.Host, _ term.Args, p Params, args []string) (int, bool, error) {
+		"vim": func(ctx context.Context, in *interp, args []string) (int, bool, error) {
 			if len(args) == 0 {
 				return 0, false, nil
 			}
+			h, p, cwd := in.h, in.p, in.cwd()
 			if err := t.newCommandLine(ctx, h, p, ""); err != nil {
 				return 0, true, err
 			}
-			_, cwd, _ := t.get()
 			path := args[0]
 			if !filepath.IsAbs(path) {
 				path = filepath.Join(cwd, path)
@@ -1130,7 +1101,7 @@ func (t *instance) ownBuiltins() map[string]builtin {
 		},
 		// with words...: the command lines start with them (none: no
 		// more).
-		"with": func(_ context.Context, _ sdk.Host, _ term.Args, _ Params, args []string) (int, bool, error) {
+		"with": func(_ context.Context, _ *interp, args []string) (int, bool, error) {
 			t.mu.Lock()
 			t.with = args
 			t.mu.Unlock()
@@ -1139,21 +1110,20 @@ func (t *instance) ownBuiltins() map[string]builtin {
 	}
 }
 
-// test is the builtin test (name "test" or "["): its exit code is 0 when
+// testBuiltin is the builtin test (name "test" or "["): its exit code is 0 when
 // the expression is true, 1 when it is false, 2 when it is wrong.
-func (t *instance) test(name string) builtin {
-	return func(ctx context.Context, h sdk.Host, _ term.Args, _ Params, args []string) (int, bool, error) {
+func testBuiltin(name string) builtin {
+	return func(_ context.Context, in *interp, args []string) (int, bool, error) {
 		if name == "[" {
 			if len(args) == 0 || args[len(args)-1] != "]" {
-				printError(ctx, h, `[: "]" is missing`)
+				in.printError(`[: "]" is missing`)
 				return 2, false, nil
 			}
 			args = args[:len(args)-1]
 		}
-		_, cwd, _ := t.get()
-		ok, err := evalTest(cwd, args)
+		ok, err := evalTest(in.cwd(), args)
 		if err != nil {
-			printError(ctx, h, err.Error())
+			in.printError(err.Error())
 			return 2, false, nil
 		}
 		return status(ok), false, nil
@@ -1251,7 +1221,8 @@ func (t *instance) actExecuteLine(ctx context.Context, h sdk.Host, a term.Args, 
 	}
 	line := info.CommandLine
 	if line == "" {
-		line = t.expandDirectory(ctx, h, info.Cfile)
+		_, cwd, _ := t.get()
+		line = expandDirectory(ctx, h, cwd, info.Cfile)
 	}
 	// A quote not closed, or a backslash at the end: it goes on in
 	// the next line, as in a shell.
@@ -1325,10 +1296,17 @@ func (t *instance) actHighlightCommandLine(ctx context.Context, h sdk.Host, _ te
 	home, _ := os.UserHomeDir()
 	env := hlEnv{cwd: cwd, home: home, path: req.Path, aliases: p.Aliases,
 		builtins: map[string]bool{}}
+	t.mu.Lock()
+	if path, ok := t.vars["PATH"]; ok || t.unset["PATH"] {
+		env.path = path
+	}
+	t.mu.Unlock()
 	for name := range t.builtins() {
 		env.builtins[name] = true
 	}
-	env.builtins["break"], env.builtins["continue"] = true, true
+	for _, name := range controls {
+		env.builtins[name] = true
+	}
 	spans := commandLineSpans(req.Lines, req.Lnum, req.Col, env, p.CommandLineHighlights)
 	_, err := h.Call(ctx, "goda_term#ui#shell#_highlight_command_line", bufnr, req.Changedtick, req.Lnum, spans)
 	return err

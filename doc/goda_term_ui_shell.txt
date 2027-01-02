@@ -37,8 +37,9 @@ Its 'filetype' is "goda-term-shell".
 The command line is not given to a shell: it is words with quotes and
 backslashes, leading NAME=value assignments, $VAR and ${VAR}, ~, globs,
 command substitutions ($(command), `command`), arithmetic expansions
-($((expression))), redirections and pipes, and the compound commands
-"for", "while", "until", "if" and "{ ...; }" (|goda-term-ui-shell-script|).
+($((expression))), redirections, here-documents and pipes, and the compound
+commands "for", "while", "until", "if", "{ ...; }" and "( ... )"
+(|goda-term-ui-shell-script|).
 A directory alone ("../", "./sub", "/tmp") is "cd" to it.  No shell runs
 it (sh is not needed: it is the same on MS-Windows).
 In single quotes, a backslash is a character, as in a POSIX shell: a
@@ -99,17 +100,16 @@ A command substitution "$({command})", out of quotes or in double quotes,
 is the output of {command}, its new lines at the end removed: >
 	awk '/^Pss:/ {s += $2} END {print s}' /proc/$(pgrep -n vim)/smaps
 <
-{command} is a command or a pipe, with its assignments, redirections and
-substitutions, run before the command it is in, in the directory of the
-shell, without a terminal (its input is empty).  Vim does not wait for
-it: "terminate" (<C-c>) stops it, with the commands it started, and the
-command line.  Its error goes to the messages; its exit code is only that
-of assignments alone ("x=$(cmd) || ..."), but a command not found is an
-error.  Out of quotes, its output is split into words at the spaces, tabs
-and new lines (an empty one is no word); it is no glob and is not expanded
-again.  A builtin cannot be in it, but "command", "type", "which" and those
-of your own (|goda-term-ui-shell-builtins|) can ("$(command -v python3)").
-Not supported: commands one after another ("a; b") in it.
+{command} is a command line (commands one after another, pipes, compound
+commands), run before the command it is in, in a subshell as "( )" is ("cd" in
+it is for it alone), without a terminal (its input is empty).  Vim does not
+wait for it: "terminate" (<C-c>) stops it, with the commands it started, and
+the command line.  Its error goes to the messages; its exit code is only that
+of assignments alone ("x=$(cmd) || ..."), but when its last command is not
+found, the command it is in does not run.  Out of quotes, its output is split
+into words at the spaces, tabs and new lines (an empty one is no word); it is
+no glob and is not expanded again.  "$(< {file})" is what {file} has.  The
+builtins "vim" and "with" cannot be in it.
 "`{command}`" is the same, but in it "\`", "\\" and "\$" are "`", "\" and
 "$" (as in a shell: "`echo \`date\``").
 
@@ -128,20 +128,39 @@ The redirections of a command, done left to right as in a shell:
 	2> {file}	The error to {file} (2>> to add to it).
 	2>&1		The error where the output goes (>&2: the output
 			where the error goes).
+	&> {file}	The output and the error to {file} (&>> to add to
+			it).
+	<<< {word}	The input is {word}, and a new line.
+	<< {end}	The input is the lines after the command line, until
+			one that is {end} (a here-document): >
+		cat > hello.txt <<EOF
+		Hello $USER, it is $(date)
+		EOF
+<
+			Variables, "$(...)" and "$((...))" are expanded in
+			them ("\$" is a "$"), but when a part of {end} is
+			quoted ("<<'EOF'": they are as typed).  With "<<-",
+			the tabs at their start are dropped.
 A descriptor (0, 1 or 2) may be before "<", ">" or ">>"; the file is a
 word (quotes, $VAR, ~; a glob must give one file), and the space before it
 may be left out ("2>err").  "make > log 2>&1" writes both into log; "make
-2>&1 > log" only the output, the error goes to the buffer.  A builtin has
-none.  On MS-Windows, they need a pseudo console (Windows 10 1809 or
-later; an error without one).
+2>&1 > log" only the output, the error goes to the buffer.  A builtin and a
+compound command have them too ("history > log", "done > log").  One alone
+makes its file ("> log").  On MS-Windows, those of an executable in the
+terminal need a pseudo console (Windows 10 1809 or later; an error without
+one).
 
 Commands in a pipe ("a | b | c") run together, the output of each the
 input of the next; the error of each goes to the buffer.  Each has its own
 assignments and redirections (one takes the place of the pipe: "a > log |
 b" gives b nothing).  Its exit code is that of the last.  "|" at the end
 of a line goes on in the next one.  An alias may be a pipe: the words after
-it go to its last command.  A builtin cannot be in a pipe.  <C-c>
-("terminate") interrupts all of them.
+it go to its last command.  "a |& b" is "a 2>&1 | b".  <C-c> ("terminate")
+interrupts all of them.
+A builtin ("history | grep git") and a compound command ("for ...; done |
+sort") may be in a pipe.  Then only the part after the last of these pipes
+has the terminal: the error of the others goes to the messages, and each is a
+subshell.  The last part is not one, as in zsh: "cmd | read x" sets $x.
 Only the last command reading or writing the terminal has it as its
 controlling terminal: an earlier one cannot open /dev/tty, as a sudo or an
 ssh asking a password ("sudo dmesg | grep usb"; "echo text | sudo tee file"
@@ -176,22 +195,26 @@ do echo $n; done"): >
 	if {list}; then {list}; [elif {list}; then {list};]... [else
 	{list};] fi
 	{ {list}; }	{list}, as one command ("a || { b; c; }").
+	( {list} )	The same, in a subshell: the directory and the
+			variables it changes are its own ("(cd sub && make)").
+Each may have redirections after it ("done > log", "} 2>&1", "done < list")
+and be in a pipe: >
+	find . -name '*.orig' | while read -r f; do
+	  mv "$f" "${f%.orig}"
+	done
+<
 "break [n]" and "continue [n]" end the loop (n loops), or go on with its
 next round.  A compound command not ended ("for ...; do" without "done")
 makes "executeLine" go to a new line, as a quote not closed.  The exit
 code of a command tested (in the condition of "if", "while" or "until", or
 after "!") is not printed when it fails.  "terminate" (<C-c>) ends the
 loop, with the commands after it.
-Not supported: "for" without "in", redirections and pipes of a compound
-command ("done > log", "done | sort"), and |goda-term-ui-shell-unsupported|.
+Not supported: "for" without "in", and |goda-term-ui-shell-unsupported|.
 
 					*goda-term-ui-shell-unsupported*
 A command line with what a shell has and this one has not is an error, and
 none of its commands runs (nor those before it):
-	( {list} )		A subshell.
 	{command} &		A command in the background.
-	&> {file}, |&		(Use "> {file} 2>&1" and "2>&1 |".)
-	<< {word}, <<< {word}	A here-document, a here-string.
 	<( {list} ), >( {list} )
 	[[ ... ]]		(Use "[ ... ]".)
 	(( ... ))		(Use "$(( ... ))".)
@@ -206,7 +229,8 @@ so are, in a word, a "&" and a "(...)" without spaces
 
 A line of assignments alone ("s=.bak") sets variables of the shell: those
 of the next commands and command lines, as $s, not in the environment of
-the commands (unless the variable is in that of Vim: "PATH=...:$PATH").
+the commands, unless the variable is in that of Vim ("PATH=...:$PATH") or
+"export" puts it there.  That of Vim does not change.
 
 A command line goes on in the lines under its prompt, as in a shell: a
 quote not closed, or a backslash at the end, makes "executeLine" go to a
@@ -233,7 +257,21 @@ command [-p] -v {name}...
 command [-p] -V {name}...
 		The same, in words ("ls is /usr/bin/ls"), and an error for
 		one not found.
+exit [{n}]	End the subshell, or the command line (the shell stays), with
+		the exit code {n} (that of the last command without it).
+export [{name}[={value}]]...
+		Put the variables in the environment of the commands of the
+		shell, set to {value} if given.  Without arguments, print
+		those exported.
 history		Print the history.
+read [-r] [-d {delim}] [{name}]...
+		Read a line of the input into the variables: a word for each
+		{name} (split at the characters of $IFS), the rest for the
+		last ($REPLY without one).  Exit with 1 at the end of the
+		input.  -r: a backslash is a character; -d: until {delim}
+		("": a NUL, for "find -print0") and not a new line.  Its
+		input is that of a pipe or of a redirection: not the
+		terminal.
 test {expression}, [ {expression} ]
 		Exit with 0 when {expression} is true, 1 when it is false
 		(2: an error), as test(1) does (in Go: on MS-Windows too):
@@ -249,6 +287,8 @@ type [-aptP] {name}...
 		when an executable runs (nothing for an alias or a builtin);
 		-P: the path of its executable all the same; -a: each of
 		them, its alias, its builtin and every executable of $PATH.
+unset [-v] {name}...
+		Unset the variables (those of the environment too).
 vim {file}	Edit {file}.
 which [-a] {name}...
 		Print the path of the executable of each {name} (-a: every
@@ -313,7 +353,7 @@ and its buffer.  What it returns (shell.BuiltinResult):
 	Code	Its exit code ("vimcall x && ...").
 An error returned is an error message too, and the exit code 1 (when Code
 is 0).  As the other builtins, it is not in a pseudo terminal (it cannot
-read the input), and it cannot be in a pipe or have redirections.  "type"
+read the input); its output goes to its pipe or redirection.  "type"
 and "command -v" say it is a builtin, and the command line highlights it as
 one.  A builtin of the shell ("cd", "test", ...) or a reserved word ("if",
 "for", ...) of the same name is run instead of it.  Their names are
@@ -403,11 +443,12 @@ commandLineHighlights	(dict)
 		"builtin" (and the reserved words: "for", "do", ...),
 		"alias", "precommand" ("sudo", "env", ... before
 		the command), "directory" (a path to one: "cd" to it),
-		"separator" ("&&", "||", ";" between the commands, and "|"),
-		"redirect" (">", "2>&1", ...: the file after it is not a
-		command),
+		"separator" ("&&", "||", ";" between the commands, "|", and
+		"(" and ")"), "redirect" (">", "2>&1", "<<EOF", ...: the
+		file after it is not a command),
 		"unknown" (none of these), "option", "assignment" (NAME= of
-		NAME=value), "singleQuote", "doubleQuote", "variable" (and
+		NAME=value), "singleQuote", "doubleQuote" (and the lines
+		of a here-document), "variable" (and
 		$(...), `...`, $((...))), "escape", "glob", "path" (one that
 		exists), "comment".  A kind of "" is not highlighted.
 		Default: >vim

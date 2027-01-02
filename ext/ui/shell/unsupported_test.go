@@ -11,11 +11,9 @@ import (
 // in the next line.
 func TestUnsupported(t *testing.T) {
 	for _, in := range []string{
-		"(cd d; a)", "(a)", "a; (b; c)", "a || (b; c)", "if (a; b); then c; fi", "if(a; b); then c; fi",
-		"a (b)", "time (a; b)", "! (a; b)", "{ (a; b); }",
+		"if(a; b); then c; fi", "a (b)", "a (b; c)", "(a (b))",
 		"a &", "a & b", "a& b", "a&", "a&; b", "a &b", "2>&1 a&", "a 2>&1& b", "for i in a; do b & done",
-		"a &> f", "a &>> f", "a&>f", "a |& b", "a|&b",
-		"a <<E", "a <<-E\nb\nE", "a << 'E'\nb\nE", "a > f <<E", "a <<< b", "a<<<b",
+		"(a &)", "(a & b)", "a 3<<E\nE", "a 0<<E\nE",
 		"a <(b c)", "a <(b)", "a > >(b c)", "a 2>(b)",
 		"[[ a ]]", "[[ a && b ]]", "a && [[ b ]]", "if [[ a ]]; then b; fi", "a | [[ b ]]", "time [[ a || b ]]",
 		"((a))", "((a = 1))", "if ((1 < 2)); then a; fi", "for ((i=0;i<3;i++)); do a; done",
@@ -26,7 +24,7 @@ func TestUnsupported(t *testing.T) {
 		`a "${b[1]}"`, `a "${c:-${b[1]}}"`, "a=${b[1]}", "for i in ${b[@]}; do a; done", "a > ${b[1]}",
 		`a $'b\'s'`, `a $'b'`, `a $"b"`,
 		// In a substitution.
-		"a $(b <<E)", "a $((b; c) | d)", `a "$(b ${c[1]})"`, "a `b & c`", `a "$(b "$(c &)")"`, "a $((${b[1]} + 1))", "a ${b:-$(c &)}",
+		"a $((b &) | d)", `a "$(b ${c[1]})"`, "a `b & c`", `a "$(b "$(c &)")"`, "a $((${b[1]} + 1))", "a ${b:-$(c &)}",
 	} {
 		if _, err := parseScript(in); !errors.Is(err, errUnsupported) {
 			t.Errorf("parseScript(%q): %v, want errUnsupported", in, err)
@@ -37,6 +35,9 @@ func TestUnsupported(t *testing.T) {
 	}
 	for _, in := range []string{
 		"a '(b; c) & <<E ${d:-e}'", `a "(b; c) & <<E [[ ((" '$'`, `a \(b\) \& \<\<E \${d:-e} "\${d:-e}"`,
+		"(cd d; a)", "a; (b; c)", "if (a; b); then c; fi", "time (a; b)", "! (a; b)", "{ (a; b); }",
+		"a &> f", "a &>> f", "a&>f", "a |& b", "a|&b", "a <<< b", "a<<<b", "a $((b; c) | d)",
+		"a <<E\n(b &) [[ ${c[1]}\nE",
 		"a # (b; c) & <<E", "a http://h/?a=1&b=2", "a b(1).txt", `a b\ (1)`, "a && b", "a 2>&1", "a >&2",
 		"a 2>&1 | b", "a $(b | c) $((1 << 2)) $(((1 + 2) * 3)) $((1 & 2)) `b`", "a ${b} $b $ $? \"$?\"",
 		"a [[ case function b", "a '[['", "[ a ]", "a {} {b,c} HEAD^{} @{u}", "a 'b'$", `a "b$"`, "a < b > c",
@@ -63,7 +64,7 @@ func TestIsDirectoryLine(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "a b (x86)"), 0o777); err != nil {
 		t.Fatal(err)
 	}
-	inst := &instance{cwd: dir}
+	inst := &instance{shellState: shellState{cwd: dir}}
 	for line, want := range map[string]bool{
 		"./a b (x86)": true, "a b (x86)/": true, filepath.Join(dir, "a b (x86)"): true,
 		"a b (x86)": false, "./(a; b)": false, "(a; b)": false,

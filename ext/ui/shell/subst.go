@@ -1,213 +1,232 @@
 package shell
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
-
-	"github.com/Shougo/goda.vim/sdk"
 )
 
-// The command substitutions ("$(cmd)"): their commands run as those of the
-// command line (a pipe, with redirections), without a terminal, before
-// the command they are in; their output is in its words.
-
-// errSubstList: commands one after another in a substitution.
-var errSubstList = errors.New(`only one command (or a pipe) can be in "$(...)"`)
+// The commands that run without the terminal: those of a command
+// substitution ("$(cmd)"), whose output is in the words of the command it is
+// in, and the parts of a pipe but the last, when one of its parts is a
+// compound command or a builtin ("for ...; done | sort").
 
 // noSubst runs no substitution: its output is "1" (the command line is
 // only looked at; with nothing, "> $(cmd)" has no file).
 func noSubst(string) (string, error) { return "1", nil }
 
-// substituter runs the substitutions of a command line, in the directory
-// of the shell, with the variables of lookup, and environ (the
-// environment of their commands); code is the exit code of the last one.
-func (t *instance) substituter(ctx context.Context, h sdk.Host, p Params, lookup, environ map[string]string,
-	code *int) substFunc {
-	var subst substFunc
-	subst = func(line string) (string, error) {
-		_, cwd, _ := t.get()
-		items, err := splitList(strings.TrimSpace(line))
-		if err != nil {
-			return "", err
-		}
-		switch {
-		case len(items) == 0:
-			*code = 0
-			return "", nil
-		case len(items) > 1:
-			return "", fmt.Errorf("%w: $(%s)", errSubstList, line)
-		}
-		// Its substitutions in it run first.
-		stages, err := t.parse(cwd, p, items[0].line, lookup, subst)
-		if err != nil {
-			return "", err
-		}
-		if stages, err = t.stripCommand(stages); err != nil {
-			return "", err
-		}
-		if c := stages[0]; len(stages) == 1 && len(c.args) > 0 && len(c.redirs) == 0 {
-			if f := t.lookups()[c.args[0]]; f != nil {
-				// "command -v name", "type name", "which name": its output.
-				out, n, err := substLookup(ctx, h, p, f, c.args[1:])
-				*code = n
-				return out, err
-			}
-			if b := t.p.Builtins[c.args[0]]; b != nil && t.ownBuiltins()[c.args[0]] == nil {
-				// A builtin of the user: its output.
-				out, n := t.substUserBuiltin(ctx, h, b, c.args[0], c.args[1:])
-				*code = n
-				return out, nil
-			}
-		}
-		paths := make([]string, len(stages))
-		for i, c := range stages {
-			if len(c.args) == 0 {
-				return "", fmt.Errorf("no command in $(%s)", line)
-			}
-			name := c.args[0]
-			if name == "cd" || t.builtins()[name] != nil {
-				return "", fmt.Errorf("%s cannot be in $(...)", name)
-			}
-			v, err := h.Call(ctx, "exepath", name)
-			if err != nil {
-				return "", err
-			}
-			if paths[i], _ = v.(string); paths[i] == "" {
-				return "", fmt.Errorf("%s is not an executable file", name)
-			}
-		}
-		out, errOut, n, err := runCaptured(ctx, cwd, stages, paths, environ)
-		*code = n
-		// Its error, as that of a command, to be seen.
-		for l := range strings.SplitSeq(strings.TrimRight(errOut, "\r\n"), "\n") {
-			if l != "" {
-				printError(ctx, h, strings.TrimRight(l, "\r"))
-			}
-		}
-		return out, err
+// capture runs the command line text of a "$(...)", in a subshell: its
+// output and its exit code. One that could not run is an error, when it is
+// the last, and so is ctx done (its commands stopped).
+func (in *interp) capture(text string) (string, int, error) {
+	l, err := parseScript(strings.TrimSpace(text))
+	if err != nil || len(l.items) == 0 {
+		return "", 0, err
 	}
-	return subst
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		return "", 0, err
+	}
+	defer outR.Close()
+	defer outW.Close()
+	c := in.child(false)
+	c.captured = true
+	c.alone = len(l.items) == 1 && len(l.items[0].pipes) == 1
+	c.io[1] = outW
+	closeErrors, err := c.errors()
+	if err != nil {
+		return "", 0, err
+	}
+	var out strings.Builder
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(&out, outR)
+	}()
+	// Stopped, a command left by it (in the background) does not keep
+	// it open.
+	defer context.AfterFunc(c.ctx, func() { outR.Close() })()
+	code := c.script(l)
+	outW.Close()
+	<-done
+	closeErrors()
+	if in.ctx.Err() != nil {
+		return out.String(), code, in.ctx.Err()
+	}
+	return out.String(), code, c.failed
 }
 
-// runCaptured runs the pipeline of the stages (paths: their commands) in
-// cwd, its input nothing: its output, its error and its exit code (not an
-// error, as in a shell); a command that cannot start is, and ctx done
-// (its commands stopped).
-func runCaptured(ctx context.Context, cwd string, stages []parsed, paths []string,
-	environ map[string]string) (stdout, stderr string, code int, err error) {
+// errors gives the commands a file for their error, when they have none (not
+// the terminal): its lines are messages. done waits for them.
+func (in *interp) errors() (done func(), err error) {
+	if in.io[2] != nil {
+		return func() {}, nil
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	in.io[2] = w
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		for b := bufio.NewReader(r); ; {
+			l, err := b.ReadString('\n')
+			if l = strings.TrimRight(l, "\r\n"); l != "" {
+				printError(context.Background(), in.h, strings.TrimPrefix(l, errorPrefix))
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	stop := context.AfterFunc(in.ctx, func() { r.Close() })
+	return func() {
+		w.Close()
+		<-read
+		stop()
+		r.Close()
+	}, nil
+}
+
+// pipeline runs the parts of a pipe together, the output of each the input
+// of the next: the last with the terminal, as commands of the shell (as in
+// zsh: "... | while read x; ..." sets its variables), the others in
+// subshells without it.
+func (in *interp) pipeline(parts []func(*interp) int) int {
+	if err := in.running(); err != nil {
+		return in.broken(err)
+	}
+	ctx, cancel := context.WithCancel(in.ctx)
+	defer cancel()
+	// c is the subshell of all of them, for their error.
+	c := in.child(false)
+	c.ctx = ctx
+	closeErrors, err := c.errors()
+	if err != nil {
+		return in.broken(err)
+	}
+	var running []<-chan struct{}
+	stdin := in.io[0]
+	// prev is the pipe a part reads, closed after it.
+	var prev *os.File
+	last := len(parts) - 1
+	for _, part := range parts[:last] {
+		r, w, err := os.Pipe()
+		if err != nil {
+			in.fail(err)
+			parts = nil
+			break
+		}
+		p := c.child(false)
+		p.ctx, p.io[0], p.io[1] = ctx, stdin, w
+		done := make(chan struct{})
+		running = append(running, done)
+		go func(read *os.File) {
+			defer close(done)
+			part(p)
+			w.Close()
+			if read != nil {
+				read.Close()
+			}
+		}(prev)
+		stdin, prev = r, r
+	}
+	code := 1
+	if parts != nil {
+		old := in.io[0]
+		in.io[0] = stdin
+		code = parts[last](in)
+		in.io[0] = old
+	}
+	if prev != nil {
+		prev.Close()
+	}
+	if in.ctl == ctlAbort || in.stopped() {
+		cancel()
+	}
+	for _, done := range running {
+		<-done
+	}
+	closeErrors()
+	return code
+}
+
+// runFiles runs the pipe of the stages (paths: their commands) without the
+// terminal: the exit code of the last. One killed (by SIGPIPE, say) ends the
+// commands.
+func (in *interp) runFiles(stages []parsed, paths []string) int {
 	// The parent's ends of the pipes, closed once the commands have them.
-	var parents []io.Closer
+	var parents []func()
 	closeParents := func() {
 		for _, f := range parents {
-			f.Close()
+			f()
 		}
 		parents = nil
 	}
 	defer closeParents()
-	outR, outW, err := os.Pipe()
-	if err != nil {
-		return "", "", 0, err
-	}
-	errR, errW, err := os.Pipe()
-	if err != nil {
-		outR.Close()
-		outW.Close()
-		return "", "", 0, err
-	}
-	parents = append(parents, outW, errW)
-	var out, errOut bytes.Buffer
-	read := func(b *bytes.Buffer, r *os.File) <-chan struct{} {
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			defer r.Close()
-			_, _ = io.Copy(b, r)
-		}()
-		return done
-	}
-	outDone, errDone := read(&out, outR), read(&errOut, errR)
-	// Stopped, a command left by it (in the background) does not keep
-	// them open.
-	stop := context.AfterFunc(ctx, func() {
-		outR.Close()
-		errR.Close()
-	})
-	defer stop()
-
 	var started []*exec.Cmd
-	var in *os.File
-	for i, c := range stages {
-		std := [3]*os.File{in, outW, errW}
-		in = nil
-		if i+1 < len(stages) {
-			r, w, err := os.Pipe()
-			if err != nil {
-				return finish(ctx, started, closeParents, outDone, errDone, &out, &errOut, err)
+	cwd, environ := in.cwd(), in.exported()
+	start := func() error {
+		stdin := in.io[0]
+		for i, c := range stages {
+			std := [3]*os.File{stdin, in.io[1], in.io[2]}
+			if i+1 < len(stages) {
+				r, w, err := os.Pipe()
+				if err != nil {
+					return err
+				}
+				parents = append(parents, func() { r.Close(); w.Close() })
+				stdin, std[1] = r, w
 			}
-			parents = append(parents, r, w)
-			std[1], in = w, r
+			files, closeFiles, err := openRedirectionsFrom(std, c.redirs)
+			if err != nil {
+				return err
+			}
+			parents = append(parents, closeFiles)
+			cmd := exec.CommandContext(in.ctx, paths[i], c.args[1:]...)
+			cmd.Dir, cmd.Env = cwd, commandEnv(environ, c.env)
+			killGroup(cmd)
+			// (A nil *os.File is no file for exec: nothing.)
+			if files[0] != nil {
+				cmd.Stdin = files[0]
+			}
+			if files[1] != nil {
+				cmd.Stdout = files[1]
+			}
+			if files[2] != nil {
+				cmd.Stderr = files[2]
+			}
+			if err := cmd.Start(); err != nil {
+				return err
+			}
+			started = append(started, cmd)
 		}
-		files, closeFiles, err := openRedirectionsFrom(std, c.redirs)
-		if err != nil {
-			return finish(ctx, started, closeParents, outDone, errDone, &out, &errOut, err)
-		}
-		parents = append(parents, closerFunc(closeFiles))
-		cmd := exec.CommandContext(ctx, paths[i], c.args[1:]...)
-		cmd.Dir, cmd.Env = cwd, commandEnv(environ, c.env)
-		killGroup(cmd)
-		// (A nil *os.File is no file for exec: nothing.)
-		if files[0] != nil {
-			cmd.Stdin = files[0]
-		}
-		if files[1] != nil {
-			cmd.Stdout = files[1]
-		}
-		if files[2] != nil {
-			cmd.Stderr = files[2]
-		}
-		if err := cmd.Start(); err != nil {
-			return finish(ctx, started, closeParents, outDone, errDone, &out, &errOut, err)
-		}
-		started = append(started, cmd)
+		return nil
 	}
-	return finish(ctx, started, closeParents, outDone, errDone, &out, &errOut, nil)
-}
-
-// finish waits for the commands started, after the parent's ends of their
-// pipes are closed, and for their output and error; code is that of the last.
-func finish(ctx context.Context, started []*exec.Cmd, closeParents func(), outDone, errDone <-chan struct{},
-	out, errOut *bytes.Buffer, err error) (stdout, stderr string, code int, _ error) {
+	err := start()
 	closeParents()
-	if err != nil {
-		for _, c := range started {
+	code := 1
+	for _, c := range started {
+		if err != nil {
 			_ = c.Process.Kill()
 		}
-	}
-	for _, c := range started {
 		_ = c.Wait()
-		// (-1: killed.)
-		if code = c.ProcessState.ExitCode(); code < 0 {
-			code = 128
+		code = c.ProcessState.ExitCode()
+	}
+	switch {
+	case err != nil:
+		if in.ctx.Err() == nil || !errors.Is(err, in.ctx.Err()) {
+			in.fail(err)
 		}
+		return 1
+	case code < 0:
+		in.ctl = ctlAbort
+		return 128
 	}
-	<-outDone
-	<-errDone
-	if err == nil && ctx.Err() != nil {
-		err = ctx.Err()
-	}
-	return out.String(), errOut.String(), code, err
-}
-
-// closerFunc is f as an io.Closer.
-type closerFunc func()
-
-func (f closerFunc) Close() error {
-	f()
-	return nil
+	return code
 }

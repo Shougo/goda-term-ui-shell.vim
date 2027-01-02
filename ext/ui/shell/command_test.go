@@ -1,13 +1,14 @@
 package shell
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Shougo/goda-term.vim/term"
 )
 
 func TestCommandArgs(t *testing.T) {
@@ -58,12 +59,12 @@ func TestStripCommand(t *testing.T) {
 			[]string{"command", "-p", "sh", "-c", "x"}, []string{"/bin/sh", "-c", "x"}})
 	}
 	for _, c := range cases {
-		got, err := inst.stripCommand([]parsed{{args: slices.Clone(c.args)}})
+		got, err := newInterp(inst, &fakeHost{}, term.Args{}, DefaultParams(), nil).stripCommand([]parsed{{args: slices.Clone(c.args)}})
 		if err != nil || !slices.Equal(got[0].args, c.want) {
 			t.Errorf("%q: %q %v, want %q", c.args, got[0].args, err, c.want)
 		}
 	}
-	if _, err := inst.stripCommand([]parsed{{args: []string{"command", "-p", "nothere"}}}); err == nil ||
+	if _, err := newInterp(inst, &fakeHost{}, term.Args{}, DefaultParams(), nil).stripCommand([]parsed{{args: []string{"command", "-p", "nothere"}}}); err == nil ||
 		err.Error() != "command: nothere: not found" {
 		t.Errorf("command -p nothere: %v", err)
 	}
@@ -93,7 +94,7 @@ func TestLookups(t *testing.T) {
 	// exepath() of fakeHost: fakePaths.
 	fakePaths["tool"] = tool1
 	defer delete(fakePaths, "tool")
-	inst := &instance{cwd: dir1}
+	inst := &instance{shellState: shellState{cwd: dir1}}
 	p := DefaultParams()
 	p.Aliases = map[string]string{"ll": "ls -l", "q": "echo 'a'", "tool": "tool -x"}
 	for _, c := range []struct {
@@ -127,8 +128,9 @@ func TestLookups(t *testing.T) {
 		{"which", []string{"-a", "tool", "data"}, []string{tool1, tool2}, nil, 1},
 		{"which", []string{"-s", "tool"}, nil, []string{"which: -s is not supported"}, 2},
 	} {
-		f := inst.lookups()[c.cmd]
-		out, errs, code, err := f(context.Background(), h, p, c.args)
+		f := map[string]lookupFunc{"command": (*interp).commandLookup, "type": (*interp).typeLookup,
+			"which": (*interp).whichLookup}[c.cmd]
+		out, errs, code, err := f(newInterp(inst, h, term.Args{}, p, nil), t.Context(), c.args)
 		if !slices.Equal(out, c.out) || !slices.Equal(errs, c.errs) || code != c.code || err != nil {
 			t.Errorf("%s %q: %q %q %d %v, want %q %q %d", c.cmd, c.args, out, errs, code, err,
 				c.out, c.errs, c.code)

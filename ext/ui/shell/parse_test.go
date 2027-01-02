@@ -255,6 +255,31 @@ func TestIncomplete(t *testing.T) {
 	}
 }
 
+// listItem is a command of a command line, and the operator before it
+// ("" for the first one, "&&", "||" or ";").
+type listItem struct{ line, op string }
+
+// splitList is the simple commands of the command line input.
+func splitList(input string) ([]listItem, error) {
+	l, err := parseScript(input)
+	if err != nil {
+		return nil, err
+	}
+	var items []listItem
+	for i, ao := range l.items {
+		for k, p := range ao.pipes {
+			op := ""
+			if k > 0 {
+				op = ao.ops[k-1]
+			} else if i > 0 {
+				op = ";"
+			}
+			items = append(items, listItem{p.cmd.(*simpleNode).line, op})
+		}
+	}
+	return items, nil
+}
+
 func TestSplitList(t *testing.T) {
 	for in, want := range map[string][]listItem{
 		"go get x@v1 && go mod tidy": {{"go get x@v1", ""}, {"go mod tidy", "&&"}},
@@ -271,10 +296,10 @@ func TestSplitList(t *testing.T) {
 		"# first\n\na\n  # second\nb # c\n": {{"a", ""}, {"b", ";"}},
 		"a;\nb":                             {{"a", ""}, {"b", ";"}},
 		"a ||\n\nb":                         {{"a", ""}, {"b", "||"}},
-		"a |\n  b\nc":                       {{"a |   b", ""}, {"c", ";"}},
-		"a | # it's\nb":                     {{"a |  b", ""}},
+		"a |\n  b\nc":                       {{"a | b", ""}, {"c", ";"}},
+		"a | # it's\nb":                     {{"a | b", ""}},
 		"echo a#b '#c' \"d\n#e\" \\#f":      {{"echo a#b '#c' \"d\n#e\" \\#f", ""}},
-		"echo a \\\nb\nc":                   {{"echo a \\\nb", ""}, {"c", ";"}},
+		"echo a \\\nb\nc":                   {{"echo a b", ""}, {"c", ";"}},
 		"a;#b":                              {{"a", ""}},
 		"# only":                            nil,
 	} {
@@ -282,7 +307,7 @@ func TestSplitList(t *testing.T) {
 			t.Errorf("splitList(%q) = %q %v, want %q", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"&& a", "a && && b", "a ;; b", "a &&", "; a"} {
+	for _, in := range []string{"&& a", "a && && b", "; a"} {
 		if _, err := splitList(in); !errors.Is(err, errEmptyCommand) {
 			t.Errorf("splitList(%q): %v", in, err)
 		}
