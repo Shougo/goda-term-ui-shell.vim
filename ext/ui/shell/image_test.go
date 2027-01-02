@@ -28,6 +28,10 @@ func (h *imageHost) Call(ctx context.Context, fn string, args ...any) (any, erro
 		h.images = append(h.images, args[1:])
 		return nil, nil
 	}
+	if fn == "goda_term#ui#shell#_flush" {
+		// No line deleted.
+		return 0, nil
+	}
 	return h.fakeHost.Call(ctx, fn, args...)
 }
 

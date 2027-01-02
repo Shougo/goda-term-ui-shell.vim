@@ -402,6 +402,14 @@ promptPattern		(string)
 		The prompt, a Vim regexp.
 		Default: "% "
 
+scrollback		(number)
+		How many lines the buffer keeps: when the output makes more,
+		the first ones are deleted (they cannot be undone), as in a
+		|terminal|.  -1 keeps all of them: a command that writes
+		without end fills the memory then.
+		Default: 10000 (as 'termwinscroll' of Vim and 'scrollback' of
+		Neovim)
+
 shellHistoryMax		(number)
 		Default: 500
 

@@ -1,6 +1,8 @@
 package shell
 
 import (
+	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -81,6 +83,48 @@ func TestTexts(t *testing.T) {
 			if rs[k] != want.ranges[k] {
 				t.Errorf("%v, want %v", h, want)
 			}
+		}
+	}
+}
+
+// scrollbackHost is a buffer that keeps its last lines only.
+type scrollbackHost struct {
+	imageHost
+	lines []string
+}
+
+func (h *scrollbackHost) Call(_ context.Context, fn string, args ...any) (any, error) {
+	if fn != "goda_term#ui#shell#_flush" {
+		return nil, fmt.Errorf("%s", fn)
+	}
+	lnum, texts, keep := args[1].(int), args[2].([]string), args[5].(int)
+	if lnum < 1 || lnum > len(h.lines)+1 {
+		return nil, fmt.Errorf("line %d of %d", lnum, len(h.lines))
+	}
+	h.lines = append(h.lines[:lnum-1], texts...)
+	deleted := max(len(h.lines)-keep, 0)
+	h.lines = h.lines[deleted:]
+	return float64(deleted), nil
+}
+
+// The output goes on where it is after the first lines of the buffer are
+// deleted; a line over one deleted is the first one.
+func TestFlushScrollback(t *testing.T) {
+	h := &scrollbackHost{lines: []string{"% cmd"}}
+	p := DefaultParams()
+	p.Scrollback = 3
+	o := &outputWriter{t: &instance{}, h: h, p: p, bufnr: 1, promptLine: 1, r: newRenderer()}
+	for _, c := range []struct{ out, want string }{
+		{"a\n", "% cmd|a"},
+		{"b\nc\nd\ne", "c|d|e"},
+		{"2\n", "c|d|e2"},
+		{"\x1b[Af\ng\n", "d|f|g"},
+		{"\x1b[5Ah\ni\nj\nk\n", "j|k"},
+	} {
+		o.r.write(c.out)
+		o.flush(t.Context())
+		if got := strings.Join(h.lines, "|"); got != c.want {
+			t.Errorf("after %q: %s, want %s", c.out, got, c.want)
 		}
 	}
 }

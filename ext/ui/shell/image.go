@@ -106,8 +106,8 @@ func (o *outputWriter) showImages(ctx context.Context, end bool) {
 		o.shown[n] = true
 		o.kitty.Forget(n)
 		col := imageColumn(o.r, i, n)
-		if col == 0 {
-			// Overwritten.
+		if col == 0 || o.promptLine+1+i < 1 {
+			// Overwritten, or its line deleted (scrollback).
 			continue
 		}
 		data, err := encodeImage(p, o.info.format)

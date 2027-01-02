@@ -243,6 +243,25 @@ function! s:shell() abort
       execute 'buffer' shell
     endif
 
+    " The lines kept (scrollback): the first ones are deleted while a command
+    " writes, and its next output, its colors and the lines it overwrites
+    " are where they are.
+    tabnew
+    call goda_term#start(#{name: 'limit', ui: 'shell', uiParams: #{shell: #{
+          \ scrollback: 20,
+          \ ansiColorHighlights: #{fgs: repeat(['TestRed'], 16)}}}})
+    let limited = bufnr('%')
+    call goda_term#ui#do_action('send', #{str: "sh -c 'seq 1 100; sleep 0.3;"
+          \ . ' printf "\033[31mred\033[0m\ntwo\n"; sleep 0.3; printf "\033[Aup\nend\n"' . "'"})
+    call s:wait('getline(line("$") - 1) ==# "end" && getline("$") ==# "% "')
+    let lnum = index(getline(1, '$'), 'red') + 1
+    call s:check('scrollback', getline(lnum - 3, '$'),
+          \ ['98', '99', '100', 'red', 'up', 'end', '% '])
+    call s:check('scrollback colors', [s:highlights(1), s:highlights(lnum)], [[], [[1, 3, 'TestRed', 30]]])
+    call s:check('scrollback kept', line('$') >= 19 && line('$') <= 21, v:true)
+    tabclose
+    execute 'bwipeout!' limited
+
     " An alias, an error, and one that is not there.
     call goda_term#ui#do_action('send', #{str: 'greet'})
     call s:wait('index(getline(1, "$"), "aliased") >= 0 && getline("$") ==# "% "')

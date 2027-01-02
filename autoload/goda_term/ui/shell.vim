@@ -83,7 +83,8 @@ function! goda_term#ui#shell#_new_command_line(bufnr, params, command_line) abor
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt_highlight', a:params.promptHighlight)
   let user_prompts = a:params.userPrompt ==# '' ? []
         \ : split(eval(a:params.userPrompt), "\n")
-  " (Not all the lines: the output above may have millions.)
+  call s:trim(a:bufnr, a:params.scrollback)
+  " (Not all the lines: the output above may have many.)
   let end = s:line_count(a:bufnr)
   let last = getbufoneline(a:bufnr, '$')
   if last ==# prompt
@@ -128,6 +129,31 @@ endfunction
 
 function! s:line_count(bufnr) abort
   return getbufinfo(a:bufnr)[0].linecount
+endfunction
+
+" Deletes the first lines of {bufnr} over the last {max} (the param
+" scrollback; 0 or less: none), with no undo. Returns how many.
+function! s:trim(bufnr, max) abort
+  let over = a:max > 0 ? s:line_count(a:bufnr) - a:max : 0
+  if over <= 0
+    return 0
+  endif
+  if has('nvim')
+    " (The marks of a line deleted would go to the next one.)
+    call nvim_buf_clear_namespace(a:bufnr, -1, 0, over)
+  endif
+  let undolevels = getbufvar(a:bufnr, '&undolevels')
+  call setbufvar(a:bufnr, '&undolevels', -1)
+  try
+    silent call deletebufline(a:bufnr, 1, over)
+  finally
+    call setbufvar(a:bufnr, '&undolevels', undolevels)
+  endtry
+  let image_end = getbufvar(a:bufnr, 'goda_term_ui_shell_image_end', 0)
+  if image_end > 0
+    call setbufvar(a:bufnr, 'goda_term_ui_shell_image_end', max([image_end - over, 0]))
+  endif
+  return over
 endfunction
 
 " The {count} lines of the user prompt above the prompt of line {lnum}.
@@ -279,10 +305,12 @@ endfunction
 " There is no undo of the output, nor of what is before it: it would take
 " more memory than the output itself. With {ended}, the last one
 " ended ("\n"): the cursor goes to an empty line after it, as in a terminal
-" (at the end of a long line, the window would scroll to the side).
-function! goda_term#ui#shell#_flush(bufnr, lnum, lines, highlights, ended = v:false) abort
+" (at the end of a long line, the window would scroll to the side). Only the
+" last {scrollback} lines of the buffer are kept (0 or less: all): returns
+" how many of its first lines it deleted.
+function! goda_term#ui#shell#_flush(bufnr, lnum, lines, highlights, ended = v:false, scrollback = 0) abort
   if !bufexists(a:bufnr)
-    return
+    return 0
   endif
   let end = a:lnum + len(a:lines) - 1
   let follow = s:on_last_line(a:bufnr)
@@ -315,6 +343,7 @@ function! goda_term#ui#shell#_flush(bufnr, lnum, lines, highlights, ended = v:fa
   finally
     call setbufvar(a:bufnr, '&undolevels', undolevels)
   endtry
+  let deleted = s:trim(a:bufnr, a:scrollback)
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt', getbufoneline(a:bufnr, '$'))
   call setbufvar(a:bufnr, 'goda_term_ui_shell_prompt_lnum', 0)
   call setbufvar(a:bufnr, '&modified', 0)
@@ -322,6 +351,7 @@ function! goda_term#ui#shell#_flush(bufnr, lnum, lines, highlights, ended = v:fa
     call goda_term#ui#shell#_move_cursor_last(a:bufnr)
   endif
   redraw
+  return deleted
 endfunction
 
 " A command started: a new line under its prompt, as a terminal makes, so

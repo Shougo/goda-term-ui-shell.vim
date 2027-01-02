@@ -72,7 +72,10 @@ type Params struct {
 	Prompt          string `json:"prompt"`
 	PromptHighlight string `json:"promptHighlight"`
 	// PromptPattern is the prompt, a Vim regexp.
-	PromptPattern       string `json:"promptPattern"`
+	PromptPattern string `json:"promptPattern"`
+	// Scrollback is how many lines the buffer keeps: the first ones are
+	// deleted when there are more (negative: all are kept).
+	Scrollback          int    `json:"scrollback"`
 	ShellHistoryMax     int    `json:"shellHistoryMax"`
 	ShellHistoryPath    string `json:"shellHistoryPath"`
 	Split               string `json:"split"`
@@ -103,6 +106,7 @@ func DefaultParams() Params {
 		Prompt:                "%",
 		PromptHighlight:       "Identifier",
 		PromptPattern:         "% ",
+		Scrollback:            10000,
 		ShellHistoryMax:       500,
 		UserPromptHighlight:   "Special",
 		UserPromptPattern:     "| .*",
@@ -826,7 +830,8 @@ func readChunks(j *pty.Pty) <-chan string {
 }
 
 // outputWriter writes the output of the command j in the buffer bufnr,
-// after the line promptLine.
+// after the line promptLine (0 or less: lines of the output were deleted at
+// the start of the buffer, scrollback).
 type outputWriter struct {
 	t *instance
 	h sdk.Host
@@ -907,15 +912,23 @@ func lastPart(c string) string {
 // flush writes the lines changed in the buffer, with their colors.
 func (o *outputWriter) flush(ctx context.Context) {
 	first, lines := o.r.take()
+	lnum := o.promptLine + 1 + first
+	if lnum < 1 {
+		// Above the lines kept (scrollback).
+		lines = lines[min(1-lnum, len(lines)):]
+		lnum = 1
+	}
 	if len(lines) == 0 || !o.ours() {
 		return
 	}
-	lnum := o.promptLine + 1 + first
 	texts, hls := o.p.ANSIColorHighlights.texts(lines, lnum)
-	if _, err := o.h.Call(ctx, "goda_term#ui#shell#_flush", o.bufnr, lnum, texts, hls, !o.r.partial); err != nil {
+	v, err := o.h.Call(ctx, "goda_term#ui#shell#_flush", o.bufnr, lnum, texts, hls, !o.r.partial, o.p.Scrollback)
+	if err != nil {
 		log.Printf("goda-term: %v", err)
 		return
 	}
+	// The lines deleted at the start of the buffer.
+	o.promptLine -= max(toInt(v), 0)
 	o.showImages(ctx, false)
 }
 
