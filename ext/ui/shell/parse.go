@@ -873,11 +873,17 @@ func parseCommand(cwd string, toks []token, getenv func(string) (string, bool), 
 	for k := 0; k < len(rest); k++ {
 		t := rest[k]
 		if t.op == "" {
-			words, err := expandArg(cwd, t, lookup, subst)
+			ts, err := expandBraces(t)
 			if err != nil {
 				return parsed{}, err
 			}
-			args = append(args, words...)
+			for _, t := range ts {
+				words, err := expandArg(cwd, t, lookup, subst)
+				if err != nil {
+					return parsed{}, err
+				}
+				args = append(args, words...)
+			}
 			continue
 		}
 		r := t.redir
@@ -985,7 +991,14 @@ func expandTildes(text string, start bool, lookup func(string) (string, bool)) s
 // redirectPath is the file of a redirection, the word tok: one file, from
 // cwd.
 func redirectPath(cwd string, tok token, lookup func(string) (string, bool), subst substFunc) (string, error) {
-	words, err := expandArg(cwd, tok, lookup, subst)
+	toks, err := expandBraces(tok)
+	if err != nil {
+		return "", err
+	}
+	if len(toks) != 1 {
+		return "", fmt.Errorf("%w: %s", errAmbiguous, tok.text)
+	}
+	words, err := expandArg(cwd, toks[0], lookup, subst)
 	if err != nil {
 		return "", err
 	}

@@ -125,6 +125,7 @@ func TestInterp(t *testing.T) {
 		{"e=; [ -n \"$e\" ] || x=no", "no"},
 		{"! [ a = b ] && x=y", "y"},
 		{"for i in a b c; do x=$x$i; done", "abc"},
+		{"for i in {1..3} {a,b}; do x=$x$i; done", "123ab"},
 		{"for i in 'a b' c; do x=$x[$i]; done", "[a b][c]"},
 		{"s=1; for i in $s 2; do x=$x$i; done", "12"},
 		{"for i in a b c; do if [ $i = b ]; then continue; fi; x=$x$i; done", "ac"},
