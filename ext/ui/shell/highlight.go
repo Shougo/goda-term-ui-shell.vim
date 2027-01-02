@@ -12,7 +12,8 @@ import (
 // The highlight of the command line being typed, as fast-syntax-highlighting
 // makes it in zsh: the command by what it is (unknown in red), options,
 // quotes, variables, globs, escapes, the paths that exist, the operators
-// between the commands ("&&", "||", ";"), and the comments.
+// between the commands ("&&", "||", ";", "(", ")"), the here-documents and
+// the comments.
 
 // DefaultCommandLineHighlights are the groups of the kinds of the command
 // line ("" for none).
@@ -59,6 +60,9 @@ type hlWord struct {
 	comment bool
 	// redirect: a redirection; file: its file is the next word.
 	redirect, file bool
+	// document: the text of a here-document, with the line of its end
+	// (open: that is not there yet).
+	document, open bool
 }
 
 // precommands run the next word as the command (with their options first).
@@ -95,20 +99,21 @@ func highlightSpans(line string, env hlEnv) []hlSpan {
 // ends with, being typed (empty after a blank), as the command line
 // highlights it: its start, and ok and a command (command "") or the
 // arg-th argument (from 1) of the command command. A command is at the
-// start of the line, after a separator (";", "&&", "|", a new line), after
+// start of the line, after a separator (";", "&&", "|", "(", a new line), after
 // an assignment, a precommand ("sudo", "time", ...) and its options, and
 // after the reserved words a command follows ("then", "do", ...). Not ok:
 // a word with quotes, variables or escapes, a comment, the file of a
-// redirection, the argument of an option of sudo.
+// redirection, the text of a here-document, the argument of an option of
+// sudo.
 func WordAt(input string) (start int, command string, arg int, ok bool) {
 	words := scanWords(input)
 	start = len(input)
 	if n := len(words); n > 0 {
 		last := words[n-1]
 		switch {
-		case last.comment:
+		case last.comment, last.document && (last.open || !strings.HasSuffix(input, "\n")):
 			return start, "", 0, false
-		case last.end == len(input) && !last.separator && !last.redirect && !last.newline:
+		case last.end == len(input) && !last.separator && !last.redirect && !last.newline && !last.document:
 			// The word being typed.
 			if !last.simple {
 				return last.start, "", 0, false
@@ -158,6 +163,8 @@ func (st *hlState) span(w hlWord, raw string, env hlEnv) (hlSpan, bool) {
 		*st = hlState{command: true}
 	case w.comment:
 		kind = "comment"
+	case w.document:
+		kind = "doubleQuote"
 	case w.redirect:
 		kind = "redirect"
 		st.file = w.file
@@ -296,6 +303,10 @@ func executable(fi os.FileInfo) bool {
 // spans; it never fails (a quote not closed goes to the end).
 func scanWords(line string) []hlWord {
 	var words []hlWord
+	// depth is how many "(" are open; docs are the here-documents whose text
+	// is after the line.
+	depth := 0
+	var docs []hereDoc
 	i := 0
 	for i < len(line) {
 		if w, n, ok := blankAt(line, i); ok {
@@ -303,9 +314,37 @@ func scanWords(line string) []hlWord {
 				words = append(words, *w)
 			}
 			i += n
+			if w == nil || !w.newline {
+				continue
+			}
+			for _, d := range docs {
+				_, n := d.text(line[i:])
+				open := n < 0
+				if open {
+					n = len(line) - i
+				}
+				words = append(words, hlWord{start: i, end: i + n, document: true, open: open})
+				i += n
+			}
+			docs = nil
 			continue
 		}
-		if n := separatorAt(line, i); n > 0 {
+		if d, n := hereDocAt(line, i); n > 0 {
+			docs = append(docs, d)
+			words = append(words, hlWord{start: i, end: i + n, redirect: true})
+			i += n
+			continue
+		}
+		n := separatorAt(line, i)
+		switch {
+		case line[i] == '(':
+			depth++
+			n = 1
+		case line[i] == ')' && depth > 0:
+			depth--
+			n = 1
+		}
+		if n > 0 {
 			words = append(words, hlWord{start: i, end: i + n, text: line[i : i+n], separator: true})
 			i += n
 			continue
@@ -317,14 +356,14 @@ func scanWords(line string) []hlWord {
 			continue
 		}
 		var w hlWord
-		w, i = scanWord(line, i)
+		w, i = scanWord(line, i, depth > 0)
 		words = append(words, w)
 	}
 	return words
 }
 
 // blankAt reads what is no word at i: spaces, a backslash at the end of a
-// line, a new line (a word of its own) or a comment (as scanList reads
+// line, a new line (a word of its own) or a comment (as lexScript reads
 // it). n is its length; ok is false for a word.
 func blankAt(line string, i int) (w *hlWord, n int, ok bool) {
 	switch {
@@ -334,7 +373,7 @@ func blankAt(line string, i int) (w *hlWord, n int, ok bool) {
 		return &hlWord{start: i, end: i, newline: true}, 1, true
 	case strings.HasPrefix(line[i:], "\\\n"):
 		return nil, 2, true
-	case line[i] == '#' && (i == 0 || strings.IndexByte(" \t\n;&|", line[i-1]) >= 0):
+	case line[i] == '#' && (i == 0 || strings.IndexByte(" \t\n;&|()", line[i-1]) >= 0):
 		end := strings.IndexByte(line[i:], '\n')
 		if end < 0 {
 			end = len(line) - i
@@ -345,14 +384,14 @@ func blankAt(line string, i int) (w *hlWord, n int, ok bool) {
 }
 
 // scanWord reads the word at i, with its spans (quotes, escapes, variables,
-// globs): the index after it.
-func scanWord(line string, i int) (hlWord, int) {
+// globs): the index after it. A ")" ends it in parentheses (paren).
+func scanWord(line string, i int, paren bool) (hlWord, int) {
 	w := hlWord{start: i, simple: true}
 	var text strings.Builder
 	for i < len(line) {
 		c := line[i]
 		if c == ' ' || c == '\t' || c == '\n' || strings.HasPrefix(line[i:], "\\\n") ||
-			c == '<' || c == '>' || separatorAt(line, i) > 0 {
+			c == '<' || c == '>' || c == ')' && paren || strings.HasPrefix(line[i:], "&>") || separatorAt(line, i) > 0 {
 			break
 		}
 		end, span := wordPart(line, i, &w)
@@ -396,6 +435,8 @@ func wordPart(line string, i int, w *hlWord) (end int, span string) {
 			return i + 1, ""
 		}
 		return end, "variable"
+	case c == '(':
+		return i + max(1, closedInWord(line[i:])), ""
 	case c == '*' || c == '?' || c == '[':
 		return i + 1, "glob"
 	}
@@ -403,12 +444,13 @@ func wordPart(line string, i int, w *hlWord) (end int, span string) {
 }
 
 // separatorAt is the length of the operator between commands at i ("&&",
-// "||", ";", as splitList reads them, and "|"), or 0.
+// "||", ";", as lexScript reads them, "|" and "|&"), or 0.
 func separatorAt(line string, i int) int {
 	switch {
 	case line[i] == ';':
 		return 1
-	case (line[i] == '&' || line[i] == '|') && i+1 < len(line) && line[i+1] == line[i]:
+	case (line[i] == '&' || line[i] == '|') && i+1 < len(line) && line[i+1] == line[i],
+		strings.HasPrefix(line[i:], "|&"):
 		return 2
 	case line[i] == '|':
 		return 1
