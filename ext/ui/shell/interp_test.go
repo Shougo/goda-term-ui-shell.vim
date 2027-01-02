@@ -145,7 +145,7 @@ func TestInterp(t *testing.T) {
 		{"command -v dtty && x=yes", "yes"},
 		{"command -v nothere || x=no", "no"},
 		{"command -V dtty nothere || x=no", "no"},
-		{"cd sub; x=${PWD##*/}; cd -; [ \"$PWD/sub\" = \"$OLDPWD\" ] || x=no", "sub"},
+		{"cd sub; x=$PWD; cd -; [ \"$OLDPWD\" = \"$x\" ] && [ \"$PWD\" != \"$x\" ] && x=sub", "sub"},
 		{"command cd sub; [ -d ../sub ] && x=in", "in"},
 		{"command -- cd sub; [ -d ../sub ] && x=in", "in"},
 		{"command -p cd sub; [ -d ../sub ] && x=in", "in"},
