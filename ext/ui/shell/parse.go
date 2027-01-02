@@ -951,14 +951,15 @@ func redirectPath(cwd string, tok token, lookup func(string) (string, bool), sub
 // it matches when it has an unquoted "*", "?" or "[" (a quoted or escaped
 // one is that character). The output of a command substitution is in it,
 // as its characters (no glob); out of quotes, split into words at its
-// spaces, tabs and new lines, as a shell does ("$(true)" alone is no word).
+// spaces, tabs and new lines, as a shell does.  A variable is not split, as
+// in zsh. What is empty out of quotes is no word ("$(true)", "$EMPTY").
 func expandArg(cwd string, t token, lookup func(string) (string, bool), subst substFunc) ([]string, error) {
 	// cur is the word being made, with its pattern: its characters of
 	// globs that are not quoted written as globs; started: it has
 	// something (a quote).
 	cur := &globWord{}
 	words := []*globWord{cur}
-	started, split := false, false
+	started := false
 	next := func() {
 		if started {
 			cur = &globWord{}
@@ -977,7 +978,6 @@ func expandArg(cwd string, t token, lookup func(string) (string, bool), subst su
 				started = true
 				continue
 			}
-			split = true
 			fields := strings.FieldsFunc(out, isIFS)
 			if out != "" && isIFS(rune(out[0])) {
 				next()
@@ -999,9 +999,9 @@ func expandArg(cwd string, t token, lookup func(string) (string, bool), subst su
 			text = expandVariables(text, lookup)
 		}
 		cur.add(text, s.quote == quoteNone && strings.ContainsAny(text, "*?["))
-		started = true
+		started = started || s.quote != quoteNone || text != ""
 	}
-	if split && !started {
+	if !started {
 		words = words[:len(words)-1]
 	}
 	// An unquoted "~" only ("\~", "'~'" are one).

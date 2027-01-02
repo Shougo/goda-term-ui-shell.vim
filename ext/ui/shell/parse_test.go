@@ -303,3 +303,40 @@ func TestTimedLine(t *testing.T) {
 		}
 	}
 }
+
+// An empty variable out of quotes is no word, and a variable is one word, as
+// in zsh (the words are those of zsh 5.9).
+func TestEmptyVariables(t *testing.T) {
+	env := map[string]string{"e": "", "s": "a b", "sp": " "}
+	getenv := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
+	subst := func(s string) (string, error) { return map[string]string{"xy": "x y", "sp": " x "}[s], nil }
+	for in, want := range map[string][]string{
+		"p a $e b":          {"p", "a", "b"},
+		"p $e":              {"p"},
+		"p a $nosuch b":     {"p", "a", "b"},
+		`p a "$e" b`:        {"p", "a", "", "b"},
+		"p a $e$e b":        {"p", "a", "b"},
+		"p a x$e b":         {"p", "a", "x", "b"},
+		`p a $e"" b`:        {"p", "a", "", "b"},
+		"p a ''$e b":        {"p", "a", "", "b"},
+		"p a ${e} b":        {"p", "a", "b"},
+		"p $s":              {"p", "a b"},
+		"p a $sp b":         {"p", "a", " ", "b"},
+		"p a $(no)$e b":     {"p", "a", "b"},
+		`p a "$(no)" b`:     {"p", "a", "", "b"},
+		"p a $e$(xy)$e b":   {"p", "a", "x", "y", "b"},
+		"p a $e$(sp)$e b":   {"p", "a", "x", "b"},
+		"p --o=$e":          {"p", "--o="},
+		"$e p a":            {"p", "a"},
+		"p '' \"\" a\\\n b": {"p", "", "", "a", "b"},
+	} {
+		p, err := parseCommandLine(t.TempDir(), in, getenv, subst)
+		if err != nil || !slices.Equal(p.args, want) {
+			t.Errorf("%s: %q %v, want %q", in, p.args, err, want)
+		}
+	}
+	// No file, not the directory.
+	if _, err := parseCommandLine(t.TempDir(), "p > $e", getenv, subst); !errors.Is(err, errAmbiguous) {
+		t.Errorf("> $e: %v, want errAmbiguous", err)
+	}
+}

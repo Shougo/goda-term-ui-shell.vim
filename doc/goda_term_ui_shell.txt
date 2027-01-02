@@ -52,6 +52,9 @@ of the line, and in "\n", "\r" and "\t" (a new line, a return and a tab).
 The globs match as those of a shell: not the names that start with "."
 (but ".*"), "[!a]" is any character but "a", and "*/" only directories.  A
 glob that matches nothing is itself.
+The value of a variable is one word, its spaces in it, as in zsh; an empty or
+unset one out of quotes is no word ("cp $opt a b" with $opt empty is "cp a b",
+and "[ -n $x ]" is "[ -n ]", which is true: write "$x" in quotes there).
 The value of an assignment is expanded as in a shell: its variables, and
 "~" at its start or after a ":" (PATH=~/bin:~/go/bin); not its globs, and
 it is one word ("A= cmd" runs cmd with A empty).

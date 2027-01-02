@@ -361,6 +361,11 @@ func (in *interp) simple(line string) int {
 			return 130
 		}
 	}
+	if c := stages; err == nil && !hasSubst && len(c) == 1 &&
+		len(c[0].args)+len(c[0].env)+len(c[0].redirs) == 0 {
+		// Empty variables alone: nothing, as in a shell.
+		return 0
+	}
 	return in.stages(line, stages, err)
 }
 
