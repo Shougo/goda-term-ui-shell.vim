@@ -7,9 +7,10 @@ import (
 )
 
 // The expansions of variables: the words are those of bash 5.2 (but the
-// spaces do not split one).
+// spaces of a value do not split it, and its globs are characters, as in
+// zsh).
 func TestParam(t *testing.T) {
-	env := map[string]string{"x": "/a/b/c.tar.gz", "h": "hello", "j": "あいう", "e": "", "s": "a b", "m": "aXbXc", "p": "*", "n": "2"}
+	env := map[string]string{"x": "/a/b/c.tar.gz", "h": "hello", "j": "あいう", "e": "", "s": "a b", "m": "aXbXc", "p": "*", "n": "2", "r": "a-h"}
 	getenv := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
 	subst := func(s string) (string, error) { return s + "\n", nil }
 	for in, want := range map[string][]string{
@@ -24,17 +25,20 @@ func TestParam(t *testing.T) {
 		"${x##*/} ${x#*/} ${x%.*} ${x%%.*} ${x%/*}":        {"c.tar.gz", "a/b/c.tar.gz", "/a/b/c.tar", "/a/b/c", "/a/b"},
 		`"${x##*/}.bak" ${x%.zip} ${x#/a}`:                 {"c.tar.gz.bak", "/a/b/c.tar.gz", "/b/c.tar.gz"},
 		`"${h#'he'}" "${h#"he"}" ${h#h?} ${h#[a-h]}`:       {"llo", "llo", "llo", "ello"},
-		`${h#[!h]} ${h%[[:lower:]]} ${h#$p} ${h##$p}x`:     {"hello", "hell", "hello", "x"},
-		`${h#[$h]} ${h#[${h}x]} ${h#"["$h]}`:               {"ello", "ello", "hello"},
-		`${h#"$p"} ${h#\*}`:                                {"hello", "hello"},
-		"${m/X/-} ${m//X/-} ${m/#a/Z} ${m/%c/Z} ${m/X}":    {"a-bXc", "a-b-c", "ZXbXc", "aXbXZ", "abXc"},
-		`${m//X} ${m//[XY]/'/ '} ${x//\//:} ${m/b*/}`:      {"abc", "a/ b/ c", ":a:b:c.tar.gz", "aX"},
-		"${h:1} ${h:1:2} ${h: -2} ${h:0:-1} ${h:10}x":      {"ello", "el", "lo", "hell", "x"},
-		"${h:n} ${h:$n:1} ${h:(1+1):n} ${h:n>1?1:2:1}":     {"llo", "l", "ll", "e"},
-		"${#h} ${#j} ${#u} ${j:1:1} ${j#?} $((${#h} * 2))": {"5", "3", "0", "い", "いう", "10"},
-		"${h^} ${h^^} ${m,,} ${m,}":                        {"Hello", "HELLO", "axbxc", "aXbXc"},
-		"$(($(cmd)))x":                                     {"0x"},
-		"a${h%o}b":                                         {"ahellb"},
+		`${h#[!h]} ${h%[[:lower:]]} ${h#*} ${h##*}x`:       {"hello", "hell", "hello", "x"},
+		// (A value is no pattern, as in zsh.)
+		`${h#$p} ${h##$p} ${h/$p/x} ${h##$(h*)} ${h##${u:-h*}}x`: {"hello", "hello", "hello", "hello", "x"},
+		`${h//[$r]/x} ${h//[a-h]/x} ${h//["a-h"]/x}`:             {"xello", "xxllo", "xello"},
+		`${h#[$h]} ${h#[${h}x]} ${h#"["$h]}`:                     {"ello", "ello", "hello"},
+		`${h#"$p"} ${h#\*}`:                                      {"hello", "hello"},
+		"${m/X/-} ${m//X/-} ${m/#a/Z} ${m/%c/Z} ${m/X}":          {"a-bXc", "a-b-c", "ZXbXc", "aXbXZ", "abXc"},
+		`${m//X} ${m//[XY]/'/ '} ${x//\//:} ${m/b*/}`:            {"abc", "a/ b/ c", ":a:b:c.tar.gz", "aX"},
+		"${h:1} ${h:1:2} ${h: -2} ${h:0:-1} ${h:10}x":            {"ello", "el", "lo", "hell", "x"},
+		"${h:n} ${h:$n:1} ${h:(1+1):n} ${h:n>1?1:2:1}":           {"llo", "l", "ll", "e"},
+		"${#h} ${#j} ${#u} ${j:1:1} ${j#?} $((${#h} * 2))":       {"5", "3", "0", "い", "いう", "10"},
+		"${h^} ${h^^} ${m,,} ${m,}":                              {"Hello", "HELLO", "axbxc", "aXbXc"},
+		"$(($(cmd)))x":                                           {"0x"},
+		"a${h%o}b":                                               {"ahellb"},
 	} {
 		// (No home directory: "~" is itself.)
 		env["HOME"] = ""

@@ -196,7 +196,7 @@ func wordSegments(s string, double bool) ([]segment, error) {
 
 // piece is a part of an expanded word; literal: its characters of globs
 // are not (quoted); value: it is that of a variable or the output of a
-// command, which is no glob of files, but is in a pattern ("${x#$p}").
+// command, whose characters of globs are not either, as in zsh.
 type piece struct {
 	text                   string
 	quoted, literal, value bool
@@ -390,48 +390,54 @@ func expandArith(s string, lookup func(string) (string, bool), subst substFunc) 
 	return b.String(), nil
 }
 
+// patternText is pattern as one text, a backslash before the characters that
+// are no globs in it, quoted or those of a value ("[$x]": its class has the
+// characters of $x).
+func patternText(pattern []piece) string {
+	var b strings.Builder
+	for _, p := range pattern {
+		if !p.literal && !p.value {
+			b.WriteString(p.text)
+			continue
+		}
+		for i := range len(p.text) {
+			if strings.IndexByte(`*?[]\!^-`, p.text[i]) >= 0 {
+				b.WriteByte('\\')
+			}
+			b.WriteByte(p.text[i])
+		}
+	}
+	return b.String()
+}
+
 // patternRegexp is pattern as a regexp, between before and after; shortest:
 // its "*" match the least. nil: it matches nothing.
 func patternRegexp(before string, pattern []piece, after string, shortest bool) *regexp.Regexp {
 	var b strings.Builder
 	b.WriteString("(?s)" + before + "(?:")
-	// (A "[" and its "]" may be around a value: "[$x]".)
-	var joined []piece
-	for _, p := range pattern {
-		if n := len(joined); n > 0 && !p.literal && !joined[n-1].literal {
-			joined[n-1].text += p.text
-		} else {
-			joined = append(joined, p)
-		}
-	}
-	for _, p := range joined {
-		if p.literal {
-			b.WriteString(regexp.QuoteMeta(p.text))
-			continue
-		}
-		for i := 0; i < len(p.text); {
-			r, n := utf8.DecodeRuneInString(p.text[i:])
-			switch {
-			case r == '*':
-				b.WriteString(".*")
-				if shortest {
-					b.WriteByte('?')
-				}
-			case r == '?':
-				b.WriteByte('.')
-			case r == '\\' && i+1 < len(p.text):
-				i++
-				_, n = utf8.DecodeRuneInString(p.text[i:])
-				b.WriteString(regexp.QuoteMeta(p.text[i : i+n]))
-			case r == '[':
-				class, m := patternClass(p.text[i:])
-				b.WriteString(class)
-				n = m
-			default:
-				b.WriteString(regexp.QuoteMeta(p.text[i : i+n]))
+	text := patternText(pattern)
+	for i := 0; i < len(text); {
+		r, n := utf8.DecodeRuneInString(text[i:])
+		switch {
+		case r == '*':
+			b.WriteString(".*")
+			if shortest {
+				b.WriteByte('?')
 			}
-			i += n
+		case r == '?':
+			b.WriteByte('.')
+		case r == '\\' && i+1 < len(text):
+			i++
+			_, n = utf8.DecodeRuneInString(text[i:])
+			b.WriteString(regexp.QuoteMeta(text[i : i+n]))
+		case r == '[':
+			class, m := patternClass(text[i:])
+			b.WriteString(class)
+			n = m
+		default:
+			b.WriteString(regexp.QuoteMeta(text[i : i+n]))
 		}
+		i += n
 	}
 	b.WriteString(")" + after)
 	re, err := regexp.Compile(b.String())
@@ -469,10 +475,10 @@ func patternClass(s string) (string, int) {
 			i += k + 1
 		case c == '\\' && i+1 < len(s):
 			i++
-			b.WriteString(regexp.QuoteMeta(s[i : i+1]))
 			if s[i] == '-' {
-				b.WriteString(`\-`)
+				b.WriteByte('\\')
 			}
+			b.WriteString(regexp.QuoteMeta(s[i : i+1]))
 		case c == '[' || c == ']' || c == '^' || c == '\\':
 			b.WriteByte('\\')
 			b.WriteByte(c)

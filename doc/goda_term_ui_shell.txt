@@ -60,7 +60,8 @@ The value of a variable is one word, its spaces in it, as in zsh; an empty or
 unset one out of quotes is no word ("cp $opt a b" with $opt empty is "cp a b",
 and "[ -n $x ]" is "[ -n ]", which is true: write "$x" in quotes there).
 It is no glob either, as in zsh: with "*.txt" in $x, "ls $x" is "ls '*.txt'";
-what is typed around it is one ("ls $dir/*.txt").
+what is typed around it is one ("ls $dir/*.txt").  Nor is it one in the
+{pattern} of "${NAME#{pattern}}": "${f#$x}" is without the very text of $x.
 "$?" ("${?}") is the exit code of the last command, that of the command line
 before too; "x=$(cmd)" exits with that of cmd ("if x=$(grep ...); then").
 "$PWD" and "$OLDPWD" are the directories of the shell, now and before "cd".

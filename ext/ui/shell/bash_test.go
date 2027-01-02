@@ -57,6 +57,7 @@ var bashLines = []struct {
 	{"x='a b'; printf '[%s]' $x", "[a][b]", new("[a b]")},
 	{"x='a b'; printf '[%s]' \"$x\"", "[a b]", nil},
 	{"x='*.txt'; printf '[%s]' $x ${y:-$x}", "[a.txt][b.txt][a.txt][b.txt]", new("[*.txt][*.txt]")},
+	{"x='a*'; y=ab; echo ${y#$x} ${y#\"$x\"} ${y#a*}", "b ab b", new("ab ab b")},
 	{"x=a; printf '[%s]' $x* ${y:-*.txt} \"$x*\"", "[a.txt][a.txt][b.txt][a*]", nil},
 	{"x=1; x=2 sh -c 'echo $x'; echo $x", "2\n1", nil},
 	{"x=1; x=2 echo $x", "1", new("2")},
@@ -195,8 +196,9 @@ func bashWord() pbt.Gen[string] {
 	single := pbt.Map(pbt.SliceOfN(pbt.Frequency(pbt.W(3, text), pbt.W(1, pbt.SampledFrom([]string{"}", "{", "$x", "\""}))), 1, 3),
 		func(s []string) string { return "'" + strings.Join(s, "") + "'" })
 	escaped := pbt.SampledFrom([]string{`\}`, `\*`, `\/`, `\$`, `\"`, `\\`})
-	param := func(word pbt.Gen[string]) pbt.Gen[string] {
-		op := pbt.SampledFrom([]string{":-", "-", ":+", "+", "#", "##", "%", "%%"})
+	param := func(word, pattern pbt.Gen[string]) pbt.Gen[string] {
+		op := pbt.SampledFrom([]string{":-", "-", ":+", "+"})
+		trim := pbt.SampledFrom([]string{"#", "##", "%", "%%"})
 		change := pbt.SampledFrom([]string{"/", "//", "/#", "/%"})
 		return pbt.OneOf(
 			pbt.Bind(name, func(n string) pbt.Gen[string] {
@@ -206,27 +208,38 @@ func bashWord() pbt.Gen[string] {
 					pbt.Bind(op, func(o string) pbt.Gen[string] {
 						return pbt.Map(word, func(w string) string { return "${" + n + o + w + "}" })
 					}),
+					pbt.Bind(trim, func(o string) pbt.Gen[string] {
+						return pbt.Map(pattern, func(w string) string { return "${" + n + o + w + "}" })
+					}),
 					pbt.Bind(change, func(o string) pbt.Gen[string] {
-						return pbt.Bind(word, func(w string) pbt.Gen[string] {
+						return pbt.Bind(pattern, func(w string) pbt.Gen[string] {
+							if o == "/" && (w == "" || w[0] == '/') {
+								// (It would be a "//".)
+								w = "a" + w
+							}
 							return pbt.Map(word, func(r string) string { return "${" + n + o + w + "/" + r + "}" })
 						})
 					}))
 			}))
 	}
+	quoted := pbt.Map(join(pbt.OneOf(text, value), 2), func(s string) string { return `"` + s + `"` })
+	// (In a pattern, the globs of a value out of quotes are those of bash alone.)
+	pattern := func(more ...pbt.Gen[string]) pbt.Gen[string] {
+		return join(pbt.OneOf(append(more, text, text, escaped, quoted, pbt.SampledFrom([]string{"$x", "${w}", "$e", "$nosuch"}))...), 3)
+	}
 	inner := func(part pbt.Gen[string]) pbt.Gen[string] {
-		return join(pbt.Frequency(pbt.W(4, part), pbt.W(1, param(join(part, 3))),
-			pbt.W(1, pbt.Map(join(pbt.OneOf(text, value), 2), func(s string) string { return `"` + s + `"` }))), 3)
+		return join(pbt.Frequency(pbt.W(4, part), pbt.W(1, param(join(part, 3), pattern())), pbt.W(1, quoted)), 3)
 	}
 	// (In double quotes, bash pairs the "'" of "${NAME:-it's}": here, they are
 	// characters, as in zsh.)
 	part := pbt.Frequency(pbt.W(5, text), pbt.W(2, value), pbt.W(1, escaped))
 	quotedPart := pbt.Frequency(pbt.W(7, part), pbt.W(1, single))
-	double := pbt.Map(join(pbt.Frequency(pbt.W(3, text), pbt.W(2, value), pbt.W(3, param(inner(part))),
+	double := pbt.Map(join(pbt.Frequency(pbt.W(3, text), pbt.W(2, value), pbt.W(3, param(inner(part), pattern())),
 		pbt.W(1, pbt.SampledFrom([]string{" ", "'", "$s", "${s#a}", `\$`, `\"`}))), 4),
 		func(s string) string { return `"` + s + `"` })
 	sequence := pbt.Map(pbt.SliceOfN(pbt.SampledFrom([]string{"1", "3", "-2", "007", "-01", "10", "a", "e", "0"}), 2, 3),
 		func(s []string) string { return "{" + strings.Join(s, "..") + "}" })
-	return join(pbt.Frequency(pbt.W(3, pbt.SampledFrom([]string{"{", "}", ","})), pbt.W(1, sequence), pbt.W(2, text), pbt.W(1, value), pbt.W(3, param(inner(quotedPart))), pbt.W(2, double), pbt.W(1, single)), 7)
+	return join(pbt.Frequency(pbt.W(3, pbt.SampledFrom([]string{"{", "}", ","})), pbt.W(1, sequence), pbt.W(2, text), pbt.W(1, value), pbt.W(3, param(inner(quotedPart), pattern(single))), pbt.W(2, double), pbt.W(1, single)), 7)
 }
 
 // emptyAnchor is a pattern with an empty word before a "#" or a "%": bash
