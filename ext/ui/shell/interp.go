@@ -304,10 +304,14 @@ func (in *interp) loopControl(cmd string, args []string) int {
 func (in *interp) printError(msg string) { printError(context.Background(), in.h, msg) }
 
 // lookup is the variables of the commands: those of the shell, over the
-// environment, and "?".
+// environment, "?", and the directories of the shell, not those of Vim.
 func (in *interp) lookup() map[string]string {
 	m := maps.Clone(in.environ)
 	in.t.mu.Lock()
+	m["PWD"] = in.t.cwd
+	if in.t.oldCwd != "" {
+		m["OLDPWD"] = in.t.oldCwd
+	}
 	maps.Copy(m, in.t.vars)
 	m["?"] = strconv.Itoa(in.t.status)
 	in.t.mu.Unlock()

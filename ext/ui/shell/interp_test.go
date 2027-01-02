@@ -145,6 +145,7 @@ func TestInterp(t *testing.T) {
 		{"command -v dtty && x=yes", "yes"},
 		{"command -v nothere || x=no", "no"},
 		{"command -V dtty nothere || x=no", "no"},
+		{"cd sub; x=${PWD##*/}; cd -; [ \"$PWD/sub\" = \"$OLDPWD\" ] || x=no", "sub"},
 		{"command cd sub; [ -d ../sub ] && x=in", "in"},
 		{"command -- cd sub; [ -d ../sub ] && x=in", "in"},
 		{"command -p cd sub; [ -d ../sub ] && x=in", "in"},
@@ -185,12 +186,12 @@ func TestInterp(t *testing.T) {
 	}
 	// The variables of the shell are not in the environment of the
 	// commands, unless they are there already.
-	inst := &instance{vars: map[string]string{"EXPORTED": "x", "y": "1"}}
+	inst := &instance{cwd: "/now", vars: map[string]string{"EXPORTED": "x", "y": "1"}}
 	in := newInterp(inst, &fakeHost{}, term.Args{}, DefaultParams(), map[string]string{"EXPORTED": "e"})
 	if got := in.exported(); !maps.Equal(got, map[string]string{"EXPORTED": "x"}) {
 		t.Errorf("exported: %v", got)
 	}
-	if got := in.lookup(); !maps.Equal(got, map[string]string{"EXPORTED": "x", "y": "1", "?": "0"}) {
+	if got := in.lookup(); !maps.Equal(got, map[string]string{"EXPORTED": "x", "y": "1", "?": "0", "PWD": "/now"}) {
 		t.Errorf("lookup: %v", got)
 	}
 }
