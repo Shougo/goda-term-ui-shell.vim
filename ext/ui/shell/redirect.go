@@ -2,15 +2,9 @@ package shell
 
 import "os"
 
-// openRedirections are the files of the standard input, output and error
-// after rs, done left to right as a shell does them (nil: the terminal);
-// closeAll closes those opened.
-func openRedirections(rs []redirection) (files [3]*os.File, closeAll func(), err error) {
-	return openRedirectionsFrom([3]*os.File{}, rs)
-}
-
-// openRedirectionsFrom is openRedirections from the files std (nil: the
-// terminal) instead of the terminal.
+// openRedirectionsFrom are the files of the standard input, output and error,
+// std before rs, done left to right as a shell does them (nil: the
+// terminal); closeAll closes those opened.
 func openRedirectionsFrom(std [3]*os.File, rs []redirection) (files [3]*os.File, closeAll func(), err error) {
 	files = std
 	var opened []*os.File

@@ -692,8 +692,20 @@ func (t *instance) start(ctx context.Context, h sdk.Host, in *interp, stages []p
 	bufnr, cwd, _ := t.get()
 	p, environ := in.p, in.exported()
 	ps := make([]pty.Stage, len(stages))
+	var stdin *os.File
 	for i, c := range stages {
-		files, closeFiles, err := openRedirections(c.redirs)
+		std := [3]*os.File{stdin, nil, nil}
+		if i+1 < len(stages) {
+			// (Its redirections are from it: "a 2>&1 | b" gives b the error.)
+			r, w, err := os.Pipe()
+			if err != nil {
+				return 0, err
+			}
+			defer r.Close()
+			defer w.Close()
+			stdin, std[1] = r, w
+		}
+		files, closeFiles, err := openRedirectionsFrom(std, c.redirs)
 		if err != nil {
 			printError(ctx, h, err.Error())
 			return 1, nil
@@ -708,7 +720,7 @@ func (t *instance) start(ctx context.Context, h sdk.Host, in *interp, stages []p
 		cols = toInt(v)
 	}
 	info := getImageInfo(ctx, h, bufnr)
-	opts := pty.Options{Dir: cwd, Rows: termRows, Cols: cols}
+	opts := pty.Options{Dir: cwd, Rows: termRows, Cols: cols, Piped: true}
 	if info.ok {
 		opts.Width, opts.Height = cols*info.cellWidth, termRows*info.cellHeight
 	}

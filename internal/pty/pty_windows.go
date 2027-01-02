@@ -126,6 +126,9 @@ func startConsole(p *Pty, stages []Stage, o Options) error {
 		return err
 	}
 	for i := range n - 1 {
+		if o.Piped {
+			break
+		}
 		var r, w syscall.Handle
 		if err := syscall.CreatePipe(&r, &w, nil, 0); err != nil {
 			return fail(err)

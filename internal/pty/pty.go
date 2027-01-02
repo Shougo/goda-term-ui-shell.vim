@@ -47,6 +47,9 @@ type Options struct {
 	// Stdin, Stdout and Stderr are files instead of the terminal (nil: the
 	// terminal), where CanRedirect.  Start does not close them.
 	Stdin, Stdout, Stderr *os.File
+	// Piped: the pipes between the stages are in their files: nil is the
+	// terminal in each of them (the output of "a >&2 | b").
+	Piped bool
 }
 
 // ErrRedirect: Options with files where not CanRedirect.
@@ -62,8 +65,8 @@ type Stage struct {
 	Args []string
 	// Env is the whole environment ("NAME=value").
 	Env []string
-	// Stdin, Stdout and Stderr are files instead of the pipe or the
-	// terminal (nil), where CanRedirect.  StartPipeline does not close them.
+	// Stdin, Stdout and Stderr are files instead of the pipe (but
+	// Options.Piped) or the terminal (nil), where CanRedirect.  StartPipeline does not close them.
 	Stdin, Stdout, Stderr *os.File
 }
 
@@ -75,7 +78,7 @@ func Start(path string, o Options) (*Pty, error) {
 // StartPipeline runs stages in the terminal, each the input of the next
 // (where CanPipe), as a shell runs "a | b": the input of the first and the
 // output of the last are the terminal, the error of each too.  Of o, Dir,
-// Rows, Cols, Width and Height are used.  Its exit code is that of the last.
+// Rows, Cols, Width, Height and Piped are used.  Its exit code is that of the last.
 func StartPipeline(stages []Stage, o Options) (*Pty, error) {
 	if len(stages) == 0 {
 		return nil, errors.New("pty: no command")

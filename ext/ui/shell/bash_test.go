@@ -82,6 +82,7 @@ var bashLines = []struct {
 	{"echo $(cat < a.txt)", "A", nil},
 	// Redirections and pipes.
 	{"echo a > o; echo b >> o; cat < o; cat nosuch > o 2>&1; grep -c nosuch o", "a\nb\n1", nil},
+	{"sh -c 'echo a >&2' 2>&1 | tr a b; sh -c 'echo a >&2; echo b' 2>&1 >/dev/null | tr a c", "b\nc", nil},
 	{"printf 'b\\na\\n' | sort | tr a-z A-Z", "A\nB", nil},
 	{"cat <<< a", "a", new("")},
 	{"echo a &> o; cat o", "a", new("")},

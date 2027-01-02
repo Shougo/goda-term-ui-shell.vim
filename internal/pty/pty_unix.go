@@ -66,6 +66,9 @@ func startPipeline(p *Pty, stages []Stage, o Options) error {
 		files[i] = [3]*os.File{slave, slave, slave}
 	}
 	for i := range n - 1 {
+		if o.Piped {
+			break
+		}
 		r, w, err := os.Pipe()
 		if err != nil {
 			master.Close()
