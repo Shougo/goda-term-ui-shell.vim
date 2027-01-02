@@ -85,7 +85,7 @@ func TestParseCommandLine(t *testing.T) {
 		{"echo foo$HOGEbar", map[string]string{}, []string{"echo", "fooworldbar"}},
 		{"HOGE=here echo $HOGE", map[string]string{"HOGE": "here"}, []string{"echo", "here"}},
 		{"echo ~/file.txt", map[string]string{}, []string{"echo", tmp + "/file.txt"}},
-		{"echo ${bad-name} $", map[string]string{}, []string{"echo", "${bad-name}", "$"}},
+		{"echo ${bad!name} $", map[string]string{}, []string{"echo", "${bad!name}", "$"}},
 	} {
 		p, err := parseCommandLine(t.TempDir(), tc.in, getenv, nil)
 		if err != nil || !reflect.DeepEqual(p.env, tc.env) || !reflect.DeepEqual(p.args, tc.args) {

@@ -55,6 +55,30 @@ glob that matches nothing is itself.
 The value of a variable is one word, its spaces in it, as in zsh; an empty or
 unset one out of quotes is no word ("cp $opt a b" with $opt empty is "cp a b",
 and "[ -n $x ]" is "[ -n ]", which is true: write "$x" in quotes there).
+						*goda-term-ui-shell-param*
+A "${...}" of a variable may have, as in bash (and in the "{word}" and the
+"{pattern}", quotes, variables and substitutions):
+	${NAME:-{word}}		{word} when NAME is unset or empty.
+	${NAME:+{word}}		{word} when it is not, or nothing.
+	${NAME:?{word}}		An error, {word}, when NAME is unset or empty:
+				the command line ends.
+	${NAME-{word}}, ${NAME+{word}}, ${NAME?{word}}
+				The same, when NAME is unset only.
+	${NAME#{pattern}}	Without the start that {pattern} (a glob)
+				matches, the shortest ("##": the longest).
+	${NAME%{pattern}}	Without the end ("%%": the longest).
+	${NAME/{pattern}/{word}}
+				The first match replaced ("//": each; "/#": at
+				the start; "/%": at the end).
+	${NAME:{offset}:{length}}
+				A part, in characters: arithmetic expressions,
+				a negative one from the end ("${NAME: -3}").
+	${#NAME}		The length, in characters.
+	${NAME^^}, ${NAME,,}	In upper case, in lower case ("^", ",": the
+				first character).
+Its value is one word too: "${NAME:-a b}" is not split.  In double quotes, the
+"'" of "${NAME:-it's}" is a character, as in zsh.
+
 The value of an assignment is expanded as in a shell: its variables, and
 "~" at its start or after a ":" (PATH=~/bin:~/go/bin); not its globs, and
 it is one word ("A= cmd" runs cmd with A empty).
@@ -81,7 +105,8 @@ An arithmetic expansion "$(({expression}))", out of quotes or in double
 quotes, is the value of {expression}: integers of 64 bits ("0x1f", "017",
 "2#101"), the operators of C ("+ - * / % ** << >> < <= > >= == != & ^ |
 && || ! ~ ?:" and parentheses), and variables by their names or
-expanded: "$((n + 1))", "$(($n + 1))" (unset or empty: 0).  Dividing by 0
+expanded: "$((n + 1))", "$(($n + 1))" (unset or empty: 0), with
+substitutions ("$(($(nproc) * 2))").  Dividing by 0
 is an error.  Not supported: an assignment ("=", "+=", "++", ...).
 
 The redirections of a command, done left to right as in a shell:
@@ -160,7 +185,8 @@ none of its commands runs (nor those before it):
 	(( ... ))		(Use "$(( ... ))".)
 	case, select, coproc, functions
 	{name}=( ... )		An array.
-	${ ... }		But "${NAME}": "${NAME:-word}", "${NAME%.txt}".
+	${ ... }		But those of |goda-term-ui-shell-param|:
+				"${NAME:=word}", "${NAME[1]}", "${!NAME}".
 	$'...', $"..."
 In single quotes or after a backslash they are characters, as in a shell;
 so are, in a word, a "&" and a "(...)" without spaces

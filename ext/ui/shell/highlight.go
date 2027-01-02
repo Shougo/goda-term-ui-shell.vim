@@ -390,7 +390,7 @@ func wordPart(line string, i int, w *hlWord) (end int, span string) {
 	case strings.HasPrefix(line[i:], "$(") || c == '`':
 		return substSpanEnd(line, i), "variable"
 	case c == '$':
-		end := scanVariable(line, i)
+		end := scanVariable(line, i, false)
 		if end == i+1 {
 			// A "$" alone.
 			return i + 1, ""
@@ -429,7 +429,7 @@ func scanDouble(line string, i int, w *hlWord) int {
 			in = append(in, hlSpan{i, end, "escape"})
 			i = end
 		case '$':
-			end := scanVariable(line, i)
+			end := scanVariable(line, i, true)
 			if strings.HasPrefix(line[i:], "$(") {
 				end = substSpanEnd(line, i)
 			}
@@ -455,11 +455,17 @@ func scanDouble(line string, i int, w *hlWord) int {
 	return i
 }
 
-// scanVariable is the index after the variable at i ("$NAME", "${NAME}"),
-// or i+1 when it is not one.
-func scanVariable(line string, i int) int {
+// scanVariable is the index after the variable at i ("$NAME", "${NAME}",
+// "${NAME:-word}"; double: in double quotes), or i+1 when it is not one.
+func scanVariable(line string, i int, double bool) int {
 	j := i + 1
 	if j < len(line) && line[j] == '{' {
+		if end := substAt(line, i, double); end != 0 {
+			if end < 0 {
+				return len(line)
+			}
+			return end
+		}
 		if end := strings.IndexByte(line[j:], '}'); end >= 0 {
 			return j + end + 1
 		}
@@ -475,7 +481,7 @@ func scanVariable(line string, i int) int {
 // substSpanEnd is the end of the substitution at i ("$(", "`"): after
 // its end, or the end of line when it is not closed.
 func substSpanEnd(line string, i int) int {
-	if end := substAt(line, i); end >= 0 {
+	if end := substAt(line, i, false); end >= 0 {
 		return end
 	}
 	return len(line)

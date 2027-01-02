@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -212,6 +213,9 @@ func (in *interp) forCmd(n *forNode) int {
 	words, err := in.words(n.words)
 	if err != nil {
 		in.printError(err.Error())
+		if errors.Is(err, errParamUnset) {
+			in.ctl = ctlAbort
+		}
 		return 1
 	}
 	in.loops++
@@ -349,8 +353,9 @@ func (in *interp) simple(line string) int {
 		}
 		return code
 	}
-	if hasSubst && err == nil {
-		// They run out of the action.
+	if hasSubst && (err == nil || errors.Is(err, errArithmetic)) {
+		// They run out of the action. (An expression may be wrong only
+		// without their output: "$((6 / ($(nproc) - 1)))".)
 		if err := in.running(); err != nil {
 			log.Printf("goda-term: %v", err)
 			in.ctl = ctlAbort
@@ -376,6 +381,10 @@ func (in *interp) stages(line string, stages []parsed, err error) int {
 	ctx := context.Background()
 	if err != nil {
 		printError(ctx, h, err.Error())
+		if errors.Is(err, errParamUnset) {
+			// "${NAME:?word}" ends the command line.
+			in.ctl = ctlAbort
+		}
 		return 1
 	}
 	if stages, err = t.stripCommand(stages); err != nil {

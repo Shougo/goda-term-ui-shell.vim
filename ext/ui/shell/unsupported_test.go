@@ -22,11 +22,11 @@ func TestUnsupported(t *testing.T) {
 		"case a in b) c;; esac", "case a in", "select a in b; do c; done", "coproc a",
 		"function f { a; }", "f() { a; }", "f()\n{\na\n}", "f () { a; }",
 		"a=(b c)", "a=(b)", "a+=(b c)", "declare -a a=(b c)", "a=(\nb\n)",
-		"a ${b:-c}", "a ${b%.txt}", `a "${b%.txt}"`, "a ${#b}", "a ${b[1]}", "a ${@}", `a "x${b:-"c d"}"`, "a ${",
-		"a=${b:-c}", "for i in ${b:-c}; do a; done", "a > ${b:-c}",
+		"a ${b[1]}", "a ${@}", "a ${#@}", "a ${!b}", "a ${b@Q}", "a ${b:=c}", "a ${b=c}", "a ${b^^c}", "a ${1}", "a ${",
+		`a "${b[1]}"`, `a "${c:-${b[1]}}"`, "a=${b[1]}", "for i in ${b[@]}; do a; done", "a > ${b[1]}",
 		`a $'b\'s'`, `a $'b'`, `a $"b"`,
 		// In a substitution.
-		"a $(b <<E)", "a $((b; c) | d)", `a "$(b ${c:-d})"`, "a `b & c`", `a "$(b "$(c &)")"`, "a $((${#b} + 1))",
+		"a $(b <<E)", "a $((b; c) | d)", `a "$(b ${c[1]})"`, "a `b & c`", `a "$(b "$(c &)")"`, "a $((${b[1]} + 1))", "a ${b:-$(c &)}",
 	} {
 		if _, err := parseScript(in); !errors.Is(err, errUnsupported) {
 			t.Errorf("parseScript(%q): %v, want errUnsupported", in, err)
@@ -40,7 +40,7 @@ func TestUnsupported(t *testing.T) {
 		"a # (b; c) & <<E", "a http://h/?a=1&b=2", "a b(1).txt", `a b\ (1)`, "a && b", "a 2>&1", "a >&2",
 		"a 2>&1 | b", "a $(b | c) $((1 << 2)) $(((1 + 2) * 3)) $((1 & 2)) `b`", "a ${b} $b $ $? \"$?\"",
 		"a [[ case function b", "a '[['", "[ a ]", "a {} {b,c} HEAD^{} @{u}", "a 'b'$", `a "b$"`, "a < b > c",
-		"awk '{ print $1 }' b",
+		"awk '{ print $1 }' b", "a ${b:-c d; (e) & <<E}", `a "${b%.txt}" ${#b} ${b//x/y}`, "a ${b:-'}'}", `a "${b:-it's}"`,
 	} {
 		if _, err := parseScript(in); err != nil {
 			t.Errorf("parseScript(%q): %v", in, err)

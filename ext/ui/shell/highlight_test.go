@@ -58,6 +58,8 @@ func TestHighlightSpans(t *testing.T) {
 		"~/file":                     {"~/file:unknown"},
 		`mycmd 'a b' "x $HOME \n" ${V}`: {"mycmd:command", "'a b':singleQuote",
 			`"x $HOME \n":doubleQuote`, "$HOME:variable", `\n:escape`, "${V}:variable"},
+		`mycmd ${V:-a b} "${V#*}}" ${V:-`: {"mycmd:command", "${V:-a b}:variable",
+			`"${V#*}}":doubleQuote`, "${V#*}:variable", "${V:-:variable"},
 		`mycmd *.go a\ b`:       {"mycmd:command", "*:glob", `\ :escape`},
 		"FOO=1 BAR='x' mycmd":   {"FOO=:assignment", "BAR=:assignment", "mycmd:command", "'x':singleQuote"},
 		"time mycmd -x":         {"time:builtin", "mycmd:command", "-x:option"},

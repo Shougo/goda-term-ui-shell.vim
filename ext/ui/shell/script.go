@@ -137,7 +137,7 @@ func scriptWordEnd(s string, i int) (int, error) {
 	j := i
 	for j < len(s) {
 		c := s[j]
-		if substAt(s, j) == 0 {
+		if substAt(s, j, false) == 0 {
 			if err := checkWordByte(s, i, j); err != nil {
 				return 0, err
 			}
@@ -157,24 +157,24 @@ func scriptWordEnd(s string, i int) (int, error) {
 		case c == '"':
 			k := doubleEnd(s, j)
 			if k < 0 {
-				if substAt(s, j) == 0 && strings.Contains(s[j+1:], "$(") {
+				if strings.Contains(s[j+1:], "$(") {
 					return 0, errUnclosedSubst
 				}
 				return 0, errUnclosedQuote
 			}
-			if err := checkQuoted(s[j+1 : k]); err != nil {
+			if err := checkQuoted(s[j+1:k], true); err != nil {
 				return 0, err
 			}
 			j = k + 1
 		case c == '$' || c == '`':
-			k := substAt(s, j)
+			k := substAt(s, j, false)
 			switch {
 			case k < 0:
 				return 0, substError(s, j)
 			case k == 0:
 				j++
 			default:
-				if err := checkSubst(s[j:k]); err != nil {
+				if err := checkSubst(s[j:k], false); err != nil {
 					return 0, err
 				}
 				j = k

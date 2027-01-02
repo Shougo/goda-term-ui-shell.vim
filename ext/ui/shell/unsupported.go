@@ -111,8 +111,8 @@ func closedInWord(s string) bool {
 	return false
 }
 
-// checkVariable refuses the "${...}" at the start of s that is not
-// "${NAME}" ("${NAME:-word}", "${NAME%.txt}", "${#NAME}", ...).
+// checkVariable refuses the "${...}" at the start of s, one that substAt
+// does not take, that is not "${NAME}" ("${NAME[1]}", "${!NAME}", ...).
 func checkVariable(s string) error {
 	if !strings.HasPrefix(s, "${") {
 		return nil
@@ -127,22 +127,22 @@ func checkVariable(s string) error {
 	return unsupported(`"${"`)
 }
 
-// checkQuoted refuses what is not supported in s, the text in double
-// quotes or of an arithmetic expansion.
-func checkQuoted(s string) error {
+// checkQuoted refuses what is not supported in the substitutions of s, the
+// text in double quotes (double), or the word of a "${...}".
+func checkQuoted(s string, double bool) error {
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
 		case '\\':
 			i++
 		case '$', '`':
-			end := substAt(s, i)
+			end := substAt(s, i, double)
 			if end <= 0 {
 				if err := checkVariable(s[i:]); err != nil {
 					return err
 				}
 				continue
 			}
-			if err := checkSubst(s[i:end]); err != nil {
+			if err := checkSubst(s[i:end], double); err != nil {
 				return err
 			}
 			i = end - 1
@@ -152,14 +152,16 @@ func checkQuoted(s string) error {
 }
 
 // checkSubst refuses what is not supported in the substitution s ("$(...)",
-// "$((...))" or "`...`"). Its other errors are those of its run.
-func checkSubst(s string) error {
+// "$((...))", "`...`" or "${...}"; double: in double quotes). Its other errors are those of its run.
+func checkSubst(s string, double bool) error {
 	var script string
 	switch {
 	case s[0] == '`':
 		script = unescapeBackquote(s[1 : len(s)-1])
+	case strings.HasPrefix(s, "${"):
+		return checkQuoted(s[2:len(s)-1], double)
 	case strings.HasPrefix(s, "$((") && arithEnd(s, 0) == len(s):
-		return checkQuoted(s[3 : len(s)-2])
+		return checkQuoted(s[3:len(s)-2], true)
 	default:
 		script = s[2 : len(s)-1]
 	}

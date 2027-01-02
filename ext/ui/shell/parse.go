@@ -34,6 +34,8 @@ type segment struct {
 	text         string
 	quote        quoteKind
 	subst, arith bool
+	// param: text is a "${...}" but "${NAME}".
+	param *paramExp
 }
 
 type token struct {
@@ -112,8 +114,8 @@ var (
 	errSeveralLines = errors.New("several command lines: one at a time")
 )
 
-// incomplete: input goes on in the next line, as in a shell: a quote or a
-// "$(" is not closed, it ends with a backslash, "&&" or "||", or a
+// incomplete: input goes on in the next line, as in a shell: a quote, a
+// "$(" or a "${" is not closed, it ends with a backslash, "&&" or "||", or a
 // compound command is not ended.
 func incomplete(input string) bool {
 	// A compound command not ended ("for ...; do" without "done").
@@ -140,19 +142,21 @@ func incomplete(input string) bool {
 		err == nil && len(toks) > 0 && toks[len(toks)-1].op == "|"
 }
 
-// unclosed: err is a quote, a "$(" or a "`" not closed.
+// unclosed: err is a quote, a "$(", a "${" or a "`" not closed.
 func unclosed(err error) bool {
 	return errors.Is(err, errUnclosedQuote) || errors.Is(err, errUnclosedSubst) ||
-		errors.Is(err, errUnclosedBackquote)
+		errors.Is(err, errUnclosedBackquote) || errors.Is(err, errUnclosedParam)
 }
 
-// substAt is the end of the substitution at i of s ("$(...)", "$((...))"
-// or "`...`"): the index after it, -1 when it is not closed, 0 when there
+// substAt is the end of the substitution at i of s ("$(...)", "$((...))",
+// "`...`", or a "${...}" but "${NAME}"; double: in double quotes): the index after it, -1 when it is not closed, 0 when there
 // is none.
-func substAt(s string, i int) int {
+func substAt(s string, i int, double bool) int {
 	switch {
 	case strings.HasPrefix(s[i:], "$("):
 		return substEnd(s, i)
+	case strings.HasPrefix(s[i:], "${"):
+		return paramEnd(s, i, double)
 	case s[i] == '`':
 		return backquoteEnd(s, i)
 	}
@@ -163,6 +167,9 @@ func substAt(s string, i int) int {
 func substError(s string, i int) error {
 	if s[i] == '`' {
 		return errUnclosedBackquote
+	}
+	if strings.HasPrefix(s[i:], "${") {
+		return errUnclosedParam
 	}
 	return errUnclosedSubst
 }
@@ -260,11 +267,13 @@ func doubleEnd(s string, i int) int {
 			j++
 		case s[j] == '"':
 			return j
-		case strings.HasPrefix(s[j:], "$(") || s[j] == '`':
-			if j = substAt(s, j); j < 0 {
+		case s[j] == '$' || s[j] == '`':
+			switch k := substAt(s, j, true); {
+			case k < 0:
 				return -1
+			case k > 0:
+				j = k - 1
 			}
-			j--
 		}
 	}
 	return -1
@@ -299,9 +308,9 @@ func scanList(input string) (items []listItem, open bool, err error) {
 	var q listQuote
 	for i := 0; i < len(l.input); i++ {
 		c := l.input[i]
-		if !q.esc && q.st != listSingle && (c == '$' || c == '`') && substAt(l.input, i) != 0 {
+		if !q.esc && q.st != listSingle && (c == '$' || c == '`') && substAt(l.input, i, q.st == listDouble) != 0 {
 			// A substitution: its operators are its own.
-			end := substAt(l.input, i)
+			end := substAt(l.input, i, q.st == listDouble)
 			if end < 0 {
 				return l.items, false, substError(l.input, i)
 			}
@@ -473,26 +482,8 @@ func parseTokens(input string) ([]token, error) {
 // (which is kept then).
 func scanTokens(input string) (result []token, trailing bool, err error) {
 	t := tokenScanner{input: input}
-	var size int
-	for i := 0; i < len(input); i += size {
-		if (t.st == tokNormal || t.st == tokDouble) && substAt(input, i) != 0 {
-			if size, err = t.substitution(i); err != nil {
-				return nil, false, err
-			}
-			continue
-		}
-		var c rune
-		c, size = utf8.DecodeRuneInString(input[i:])
-		switch t.st {
-		case tokNormal:
-			if size, err = t.normal(i, c, size); err != nil {
-				return nil, false, err
-			}
-		case tokDouble, tokSingle:
-			t.quoted(c)
-		default:
-			t.escaped(c)
-		}
+	if err := t.scan(); err != nil {
+		return nil, false, err
 	}
 	switch t.st {
 	case tokDouble, tokSingle, tokEscDouble:
@@ -531,6 +522,36 @@ type tokenScanner struct {
 	// continuation, which is no character.
 	inToken, force, wasInToken bool
 	quote                      quoteKind
+	// word: input is one word, the word of a "${...}": its blanks and
+	// operators are characters.
+	// double: all of it is in double quotes.
+	word, double bool
+}
+
+// scan reads the input.
+func (t *tokenScanner) scan() (err error) {
+	var size int
+	for i := 0; i < len(t.input); i += size {
+		if (t.st == tokNormal || t.st == tokDouble) && substAt(t.input, i, t.st == tokDouble) != 0 {
+			if size, err = t.substitution(i); err != nil {
+				return err
+			}
+			continue
+		}
+		var c rune
+		c, size = utf8.DecodeRuneInString(t.input[i:])
+		switch t.st {
+		case tokNormal:
+			if size, err = t.normal(i, c, size); err != nil {
+				return err
+			}
+		case tokDouble, tokSingle:
+			t.quoted(c)
+		default:
+			t.escaped(c)
+		}
+	}
+	return nil
 }
 
 // flush ends the segment being read.
@@ -573,6 +594,10 @@ func (t *tokenScanner) push() {
 // normal reads c, of size bytes, at i out of quotes: n is the length read
 // (that of a redirection for "<" and ">").
 func (t *tokenScanner) normal(i int, c rune, size int) (n int, err error) {
+	if t.word && strings.ContainsRune("|<> \t\n", c) {
+		t.char(c)
+		return size, nil
+	}
 	switch c {
 	case '|':
 		if t.inToken {
@@ -598,39 +623,56 @@ func (t *tokenScanner) normal(i int, c rune, size int) (n int, err error) {
 	case '\n':
 		return size, errSeveralLines
 	default:
-		if t.quote != quoteNone {
-			t.flush()
-			t.quote = quoteNone
-		}
-		t.buf.WriteRune(c)
-		t.inToken = true
+		t.char(c)
 	}
 	return size, nil
+}
+
+// char adds c, out of quotes, to the token.
+func (t *tokenScanner) char(c rune) {
+	if t.quote != quoteNone {
+		t.flush()
+		t.quote = quoteNone
+	}
+	t.buf.WriteRune(c)
+	t.inToken = true
 }
 
 // substitution reads the "$(...)", "$((...))" or "`...`" at i, out of
 // quotes or in double quotes: n is its length.
 func (t *tokenScanner) substitution(i int) (n int, err error) {
-	end := substAt(t.input, i)
+	end := substAt(t.input, i, t.st == tokDouble)
 	if end < 0 {
 		return 0, substError(t.input, i)
 	}
-	seg := segment{quote: quoteNone, subst: true}
-	if t.st == tokDouble {
-		seg.quote = quoteDouble
-	}
-	switch {
-	case t.input[i] == '`':
-		seg.text = unescapeBackquote(t.input[i+1 : end-1])
-	case strings.HasPrefix(t.input[i:], "$((") && arithEnd(t.input, i) == end:
-		seg.text, seg.subst, seg.arith = t.input[i+3:end-2], false, true
-	default:
-		seg.text = t.input[i+2 : end-1]
+	seg, err := substSegment(t.input[i:end], t.st == tokDouble)
+	if err != nil {
+		return 0, err
 	}
 	t.flush()
 	t.segs = append(t.segs, seg)
 	t.inToken = true
 	return end - i, nil
+}
+
+// substSegment is the segment of s, a whole substitution (double: in double
+// quotes).
+func substSegment(s string, double bool) (seg segment, err error) {
+	if double {
+		seg.quote = quoteDouble
+	}
+	switch {
+	case s[0] == '`':
+		seg.text, seg.subst = unescapeBackquote(s[1:len(s)-1]), true
+	case strings.HasPrefix(s, "${"):
+		seg.text = s
+		seg.param, err = parseParam(s, double)
+	case strings.HasPrefix(s, "$((") && arithEnd(s, 0) == len(s):
+		seg.text, seg.arith = s[3:len(s)-2], true
+	default:
+		seg.text, seg.subst = s[2:len(s)-1], true
+	}
+	return seg, err
 }
 
 // redirect reads the redirection at i, with a word of one digit just
@@ -661,6 +703,8 @@ func (t *tokenScanner) quoted(c rune) {
 		end = '\''
 	}
 	switch {
+	case c == '"' && t.double:
+		// (That of a word in double quotes: its characters are in them.)
 	case c == end:
 		t.flush()
 		t.quote, t.st = quoteNone, tokNormal
@@ -701,6 +745,11 @@ func (t *tokenScanner) escaped(c rune) {
 			// A line continuation.
 		case '"', '\\', '$', '`':
 			t.literal(c)
+		case '}':
+			if !t.word {
+				t.buf.WriteByte('\\')
+			}
+			t.buf.WriteRune(c)
 		default:
 			t.buf.WriteByte('\\')
 			t.buf.WriteRune(c)
@@ -756,7 +805,11 @@ func substitute(subst substFunc, command string) (string, error) {
 // command, or the value of its expression.
 func expandSubst(s segment, lookup func(string) (string, bool), subst substFunc) (string, error) {
 	if s.arith {
-		v, err := evalArith(s.text, lookup)
+		expr, err := expandArith(s.text, lookup, subst)
+		if err != nil {
+			return "", err
+		}
+		v, err := evalArith(expr, lookup)
 		return strconv.FormatInt(v, 10), err
 	}
 	return substitute(subst, s.text)
@@ -880,12 +933,12 @@ func parseAssignments(toks []token, getenv func(string) (string, bool), subst su
 func assignedValue(t token, skip int, lookup func(string) (string, bool), subst substFunc) (string, error) {
 	var b strings.Builder
 	for _, s := range t.segments {
-		if s.subst || s.arith {
-			out, err := expandSubst(s, lookup, subst)
+		if s.subst || s.arith || s.param != nil {
+			ps, err := expandPieces([]segment{s}, lookup, subst)
 			if err != nil {
 				return "", err
 			}
-			b.WriteString(out)
+			b.WriteString(joinPieces(ps))
 			continue
 		}
 		text := s.text
@@ -968,6 +1021,19 @@ func expandArg(cwd string, t token, lookup func(string) (string, bool), subst su
 		}
 	}
 	for _, s := range t.segments {
+		if s.param != nil {
+			ps, err := expandParam(s.param, lookup, subst)
+			if err != nil {
+				return nil, err
+			}
+			quoted := s.quote != quoteNone
+			started = started || quoted
+			for _, p := range ps {
+				cur.add(p.text, !quoted && !p.literal && strings.ContainsAny(p.text, "*?["))
+				started = started || p.quoted || p.text != ""
+			}
+			continue
+		}
 		if s.subst || s.arith {
 			out, err := expandSubst(s, lookup, subst)
 			if err != nil {
